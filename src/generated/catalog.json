@@ -1045,7 +1045,7 @@
   {
     "name": "branch",
     "kind": "slash",
-    "description": "Rewind to a previous message, keeping the old path as a branch",
+    "description": "Rewind to a previous message in a new session, keeping this one unchanged",
     "surface": "tree",
     "rpc": false,
     "aliases": [
@@ -1410,6 +1410,20 @@
     "source": "packages/coding-agent/src/modes/rpc/wire/commands.ts"
   },
   {
+    "name": "abort_and_deliver_queue",
+    "kind": "rpc",
+    "description": "Abort the current run and continue it with the queued user input (the TUI's empty Enter); `aborted` is false when no run was streaming with queued input.",
+    "surface": "rpc",
+    "source": "packages/coding-agent/src/modes/rpc/wire/commands.ts"
+  },
+  {
+    "name": "resume",
+    "kind": "rpc",
+    "description": "Continue the agent (the TUI's `.`/`c` shortcut), interrupting a running turn first; queued input continues the run in place of the continue directive. Acknowledged once the continuation is under way.",
+    "surface": "rpc",
+    "source": "packages/coding-agent/src/modes/rpc/wire/commands.ts"
+  },
+  {
     "name": "new_session",
     "kind": "rpc",
     "description": "Start a new session.",
@@ -1609,6 +1623,13 @@
     "name": "get_available_models",
     "kind": "rpc",
     "description": "List available models.",
+    "surface": "rpc",
+    "source": "packages/coding-agent/src/modes/rpc/wire/commands.ts"
+  },
+  {
+    "name": "get_model_picker",
+    "kind": "rpc",
+    "description": "Model picker rows ordered and ranked as omp's session model picker shows them; a query starting with `@` lists quick roles.",
     "surface": "rpc",
     "source": "packages/coding-agent/src/modes/rpc/wire/commands.ts"
   },
@@ -1847,6 +1868,13 @@
     "name": "predict_word_feedback",
     "kind": "rpc",
     "description": "Report a shown suggestion as accepted or typed past.",
+    "surface": "rpc",
+    "source": "packages/coding-agent/src/modes/rpc/wire/commands.ts"
+  },
+  {
+    "name": "desktop_fork_context",
+    "kind": "rpc",
+    "description": "Snapshot the current session path into a separate desktop conversation.",
     "surface": "rpc",
     "source": "packages/coding-agent/src/modes/rpc/wire/commands.ts"
   },

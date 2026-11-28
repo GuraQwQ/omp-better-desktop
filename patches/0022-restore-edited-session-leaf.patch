@@ -1,0 +1,71 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -2479,7 +2479,8 @@
+ 						customInstructions:
+ 							typeof command.customInstructions === "string" ? command.customInstructions : undefined,
+ 						// Only to detect a re-answer, which moves nothing yet: refused below, since it needs a picker here.
+-						allowAskReopen: true,
++						allowAskReopen: !command.restoreLeaf,
++						restoreLeaf: command.restoreLeaf === true,
+ 						// Rechecked after the summary: work may have started while it ran.
+ 						requireIdle: true,
+ 					});
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-types.ts b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+@@ -169,7 +169,7 @@
+ 	| { id?: string; type: "switch_session"; sessionPath: string; provider?: string; modelId?: string }
+ 	| { id?: string; type: "branch"; entryId: string }
+ 	| { id?: string; type: "fork"; entryId?: string }
+-	| { id?: string; type: "navigate_tree"; entryId: string; summarize?: boolean; customInstructions?: string }
++	| { id?: string; type: "navigate_tree"; entryId: string; summarize?: boolean; customInstructions?: string; restoreLeaf?: boolean }
+ 	| { id?: string; type: "abort_branch_summary" }
+ 	| { id?: string; type: "set_label"; entryId: string; label?: string }
+ 	| { id?: string; type: "get_branch_messages" }
+diff --git a/packages/coding-agent/src/modes/rpc/wire/commands.ts b/packages/coding-agent/src/modes/rpc/wire/commands.ts
+--- a/packages/coding-agent/src/modes/rpc/wire/commands.ts
++++ b/packages/coding-agent/src/modes/rpc/wire/commands.ts
+@@ -384,6 +384,7 @@
+ 			entryId: "string",
+ 			"summarize?": doc("boolean", "Summarize the abandoned branch at the target."),
+ 			"customInstructions?": doc("string", "Instructions for the summarizer."),
++			"restoreLeaf?": doc("boolean", "Restore an exact leaf without reopening an editable request."),
+ 		},
+ 		result: "NavigateTreeResult",
+ 		timeoutMs: 600_000,
+diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
+--- a/packages/coding-agent/src/session/agent-session.ts
++++ b/packages/coding-agent/src/session/agent-session.ts
+@@ -15527,6 +15527,7 @@
+ 			 * #5895).
+ 			 */
+ 			allowAskReopen?: boolean;
++			restoreLeaf?: boolean;
+ 			/**
+ 			 * Completes an in-progress `ask` re-answer (issue #5642): the caller
+ 			 * already received `reopenAsk` from a prior call on the same
+@@ -15738,7 +15739,9 @@
+ 		// model consumes it, mirroring a live `ask` completion (issue #6483).
+ 		let isAskReanswerCompletion = false;
+ 
+-		if (isTranscriptEntry(targetEntry) && isUserRequestEntry(targetEntry)) {
++		if (options.restoreLeaf) {
++			newLeafId = targetId;
++		} else if (isTranscriptEntry(targetEntry) && isUserRequestEntry(targetEntry)) {
+ 			// User request (plain prompt, or a user-invoked skill/collab prompt): leaf = parent
+ 			// (null if root), the draft the user typed goes back to the editor with its images.
+ 			newLeafId = targetEntry.parentId;
+diff --git a/sdk/rust/omp-rpc/src/client.rs b/sdk/rust/omp-rpc/src/client.rs
+--- a/sdk/rust/omp-rpc/src/client.rs
++++ b/sdk/rust/omp-rpc/src/client.rs
+@@ -948,7 +948,8 @@
+ 	pub fn call_raw(&self, mut frame: Value) -> Result<Value, Error> {
+ 		let name = frame.get("type").and_then(Value::as_str)
+ 			.ok_or_else(|| Error::InvalidArgument("Missing command type".into()))?.to_owned();
+-		let id = self.next_id();
++		let id = frame["id"].as_str().filter(|id| id.starts_with("desktop-edit-"))
++			.map(str::to_owned).unwrap_or_else(|| self.next_id());
+ 		frame["id"] = Value::String(id.clone());
+ 		let response = self.request(&id, &name, &frame, self.default_timeout)?;
+ 		Ok(response.data.unwrap_or(Value::Null))

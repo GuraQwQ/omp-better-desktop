@@ -1,8 +1,8 @@
 diff --git a/packages/coding-agent/src/main.ts b/packages/coding-agent/src/main.ts
-index ad2f7258782aa33981c124e0c07c588e86bc52d0..2d6ffb19e887757848a6004d0251a5ebf3e58036 100644
+index 78d41d38096fc74588ee3525766344b9595d20a9..c2da11937262ea37455680cab32d8e092c8225bc 100644
 --- a/packages/coding-agent/src/main.ts
 +++ b/packages/coding-agent/src/main.ts
-@@ -2804,7 +2804,8 @@ export async function runRootCommand(
+@@ -2951,7 +2951,8 @@ export async function runRootCommand(
  				notifs.push({ kind: "error", message: modelRegistryError.message });
  			}
  
@@ -72,12 +72,12 @@ index 0000000000000000000000000000000000000000..c6c053c0f8fe14ba3b93991f59f5a185
 +	};
 +}
 diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
-index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd3e301ab0 100644
+index adff20fd175395815661723c3d798b90b2248558..9747db64145c8dd923c90717f3bdd5e537e5a7e3 100644
 --- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
-@@ -52,7 +52,8 @@ import { requestTextPrediction, textPredictionBackend } from "../../predict/clie
- import { type AgentSession, type NavigateTreeResult, SessionBusyError } from "../../session/agent-session";
+@@ -61,7 +61,8 @@ import { type AgentSession, type NavigateTreeResult, SessionBusyError } from "..
  import type { AgentSessionHandle } from "../../session/agent-session-handle";
+ import { disposeLocalMcpHost } from "../../mcp/host/local";
  import type { MCPManager } from "../../mcp/manager";
 -import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
 +import { findMcpServerForAuth, reauthorizeMcpServer, reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
@@ -85,7 +85,7 @@ index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd
  import type { RestoredQueuedMessage } from "../../session/agent-session-types";
  import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
  import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
-@@ -83,6 +84,7 @@ import { RpcGoalController } from "./rpc-goal";
+@@ -93,6 +94,7 @@ import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
  import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
  import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
  import { RpcOutputWriter } from "./rpc-output";
@@ -93,7 +93,7 @@ index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd
  import {
  	RpcExtensionUserMessageTracker,
  	RpcPromptResults,
-@@ -431,6 +433,7 @@ export function dispatchRpcControlFrame(parsed: unknown, deps: RpcInputFrameDeps
+@@ -445,6 +447,7 @@ export function dispatchRpcControlFrame(parsed: unknown, deps: RpcInputFrameDeps
   * A Set, not a Record: `type` is untrusted input and must not hit prototype keys.
   */
  const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
@@ -101,7 +101,7 @@ index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd
  	"bash",
  	"predict_word",
  	"live_start",
-@@ -2021,11 +2024,51 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
+@@ -2213,11 +2216,51 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
  		builtinCommandAborts.clear();
  	};
  
@@ -153,7 +153,7 @@ index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd
  			case "negotiate_protocol": {
  				if (command.protocolVersion !== 2)
  					return error(id, "negotiate_protocol", `Unsupported RPC protocol version: ${command.protocolVersion}`);
-@@ -2762,15 +2805,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
+@@ -2995,15 +3038,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
  					return error(id, "login", `Unknown OAuth provider: ${command.providerId}`);
  				}
  				const uiCtx = new RpcExtensionUIContext(pendingExtensionRequests, output);
@@ -172,7 +172,7 @@ index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd
  							output({
  								type: "extension_ui_request",
  								id: Snowflake.next() as string,
-@@ -2784,23 +2824,25 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
+@@ -3017,23 +3057,25 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
  							uiCtx.notify(message, "info");
  						},
  						onPrompt: async prompt => {
@@ -214,7 +214,7 @@ index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd
  						},
  					});
  					// Provider-scoped online refresh so the just-persisted credential
-@@ -2814,6 +2856,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
+@@ -3047,6 +3089,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions
  					return success(id, "login", { providerId: command.providerId });
  				} catch (err: unknown) {
  					return error(id, "login", err instanceof Error ? err.message : String(err));
@@ -224,10 +224,10 @@ index bf9791d50ce867d2fe0f1a0d80ae93cbcf9cf48b..a4ff9216c5f7afca202a5ea16ab17fbd
  			}
  
 diff --git a/packages/coding-agent/src/modes/rpc/rpc-types.ts b/packages/coding-agent/src/modes/rpc/rpc-types.ts
-index 0dcbc18a10bd4c56f1439685eebc78ede4fffc2b..5b3e402983e9e7c064c01aafe72fc1b54c3d2490 100644
+index f41a8d4679e89b102456f474556217c6c5518141..4f2a81ddc16c0cb094ba5d2d8c8712b67e8d8bc7 100644
 --- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
 +++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
-@@ -47,6 +47,8 @@ import type { BtwHistoryRecord } from "../../session/btw-history";
+@@ -49,6 +49,8 @@ import type { BtwHistoryRecord } from "../../session/btw-history";
  export type RpcMessageUpdates = "full" | "delta";
  
  export type RpcCommand =
@@ -236,7 +236,7 @@ index 0dcbc18a10bd4c56f1439685eebc78ede4fffc2b..5b3e402983e9e7c064c01aafe72fc1b5
  	// Protocol
  	| { id?: string; type: "negotiate_protocol"; protocolVersion: number }
  
-@@ -429,6 +431,20 @@ export interface RpcSubagentMessagesResult {
+@@ -447,6 +449,20 @@ export interface RpcSubagentMessagesResult {
  
  // Success responses with data
  export type RpcResponse =
@@ -258,7 +258,7 @@ index 0dcbc18a10bd4c56f1439685eebc78ede4fffc2b..5b3e402983e9e7c064c01aafe72fc1b5
  	| {
  			id?: string;
 diff --git a/packages/coding-agent/src/modes/rpc/wire/commands.ts b/packages/coding-agent/src/modes/rpc/wire/commands.ts
-index 3469547520289018807cea8a29147c6b1f3bcedc..5976824ab29e8f01a25b7792541c0808f0bb4155 100644
+index 9074becae5d15e6f2c8fbb3f3bb10dba03083731..51b30f859240543a79d7f71a3423a4ea2f8aa2d5 100644
 --- a/packages/coding-agent/src/modes/rpc/wire/commands.ts
 +++ b/packages/coding-agent/src/modes/rpc/wire/commands.ts
 @@ -32,6 +32,17 @@ export interface RpcCommandSpec {
@@ -280,7 +280,7 @@ index 3469547520289018807cea8a29147c6b1f3bcedc..5976824ab29e8f01a25b7792541c0808
  		name: "negotiate_protocol",
  		doc: "Switch the connection to a protocol version advertised by `ready`.",
 diff --git a/packages/utils/src/dirs.ts b/packages/utils/src/dirs.ts
-index 37fd4c13de1f3c6af01022cd24e0c3a0454f0393..3dae7c582796249ad86a027e84424b4151d36fa0 100644
+index 466073c8c6ef5d97965e82ef11d71b0a3f42a101..cd509eaeb07866a2e62e4dd955c9a1f04a46ec44 100644
 --- a/packages/utils/src/dirs.ts
 +++ b/packages/utils/src/dirs.ts
 @@ -114,6 +114,11 @@ function readProfileFromEnvSafe(): string | undefined {
@@ -295,7 +295,7 @@ index 37fd4c13de1f3c6af01022cd24e0c3a0454f0393..3dae7c582796249ad86a027e84424b41
  	return path.join(os.homedir(), getConfigDirName());
  }
  
-@@ -363,7 +368,7 @@ class DirResolver {
+@@ -378,7 +383,7 @@ class DirResolver {
  		this.configRoot = getProfileConfigRoot(profile);
  
  		const defaultAgent = path.join(this.configRoot, "agent");
@@ -304,7 +304,7 @@ index 37fd4c13de1f3c6af01022cd24e0c3a0454f0393..3dae7c582796249ad86a027e84424b41
  		this.agentDir = agentDirOverride ? path.resolve(agentDirOverride) : defaultAgent;
  		const isDefault = this.agentDir === defaultAgent;
  
-@@ -382,7 +387,8 @@ class DirResolver {
+@@ -397,7 +402,8 @@ class DirResolver {
  		let xdgData: string | undefined;
  		let xdgState: string | undefined;
  		let xdgCache: string | undefined;

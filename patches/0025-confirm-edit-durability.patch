@@ -1,0 +1,35 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -2647,6 +2647,7 @@
+ 
+ 			case "get_entries": {
+ 				try {
++					if (command.flush) await session.sessionManager.flush();
+ 					return success(
+ 						id,
+ 						"get_entries",
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-types.ts b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+@@ -103,7 +103,7 @@
+ 	  }
+ 	| { id?: string; type: "set_ask_dialog"; enabled: boolean }
+ 	| { id?: string; type: "get_available_commands" }
+-	| { id?: string; type: "get_entries"; since?: string }
++	| { id?: string; type: "get_entries"; since?: string; flush?: boolean }
+ 	| { id?: string; type: "get_tree" }
+ 	| { id?: string; type: "set_todos"; phases: TodoPhase[] }
+ 	| { id?: string; type: "set_host_tools"; tools: RpcHostToolDefinition[] }
+diff --git a/packages/coding-agent/src/modes/rpc/wire/commands.ts b/packages/coding-agent/src/modes/rpc/wire/commands.ts
+--- a/packages/coding-agent/src/modes/rpc/wire/commands.ts
++++ b/packages/coding-agent/src/modes/rpc/wire/commands.ts
+@@ -169,7 +169,7 @@
+ 	{
+ 		name: "get_entries",
+ 		doc: "Read the append-history; with `since`, only entries strictly after that durable entry id.",
+-		params: { "since?": "string" },
++		params: { "since?": "string", "flush?": doc("boolean", "Wait for pending writes before returning entries.") },
+ 		result: "SessionEntries",
+ 	},
+ 	{ name: "get_tree", doc: "Read the raw session tree.", result: "SessionTree" },

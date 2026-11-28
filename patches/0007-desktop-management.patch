@@ -167,7 +167,7 @@ new file mode 100644
 +import type { Model } from "@oh-my-pi/pi-ai";
 +import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 +import { modelKind } from "@oh-my-pi/pi-catalog/types";
-+import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
++import { parseConfiguredThinkingLevel } from "../../thinking/levels";
 +import {
 +	getAgentDir,
 +	getMCPConfigPath,

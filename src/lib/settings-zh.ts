@@ -2205,7 +2205,7 @@ export const settingsZh: Record<string, { label: string; description?: string; o
   },
   "generate_image.enabled": {
     "label": "生成图片",
-    "description": "启用 generate_image 工具（文生图与图片编辑）。tools.xdev 开启时以 xd:// 设备形式暴露。"
+    "description": "启用 generate_image 工具（文生图与图片编辑）。开启工具命令后，此工具以命令形式提供。"
   },
   "computer.enabled": {
     "label": "桌面控制",
@@ -2335,22 +2335,22 @@ export const settingsZh: Record<string, { label: string; description?: string; o
     "label": "后台任务实时组件",
     "description": "为每个运行中的后台任务绘制实时组件（由输出推导的图表、进度条、状态格），显示在等待卡片、任务胶囊和任务面板中。`widget` 模型角色（默认走 smol）为每个任务生成一次展示规则，此后更新不再消耗模型调用。"
   },
-  "tools.xdev": {
-    "label": "xd:// 工具",
-    "description": "将不常用、可发现的工具挂载到 xd:// 设备 URL，通过 read/write 使用，避免每次请求都携带其 schema。若会话显式工具列表包含 read 而不含 write，则通过仅设备写入通道挂载；设备之外仅 local:// 临时空间可写。关闭后，所有启用的工具都在顶层提供。"
+  "tools.commands": {
+    "label": "工具命令",
+    "description": "在 bash 中将可发现工具作为命令提供，按需读取 --help。关闭后或当前会话未启用 bash 时，启用的工具会直接提供给模型。"
   },
-  "tools.xdevDocs": {
-    "label": "xd:// 提示词文档",
-    "description": "选择哪些挂载设备的文档与 schema 内联进系统提示词。Built-ins 保持核心工具内联，MCP 与扩展工具保持按需。",
+  "tools.commandDocs": {
+    "label": "工具命令文档",
+    "description": "选择哪些工具命令的帮助会放进系统提示词。仅内置项会内联核心工具的帮助，MCP 与扩展工具按需读取。",
     "options": {
-      "inline": "所有设备",
+      "inline": "所有命令",
       "builtins": "仅内置项",
       "catalog": "仅目录"
     }
   },
-  "tools.xdevInlineDevices": {
-    "label": "xd:// 内联设备",
-    "description": "当 xd:// 提示词文档为“仅内置”时，内联名称匹配这些 glob 模式的动态设备（例如 mcp__context_mode_*）。“仅目录”忽略此设置。"
+  "tools.commandInline": {
+    "label": "内联命令帮助",
+    "description": "选择仅内置项时，额外内联名称匹配这些 glob 模式的动态命令帮助，例如 mcp__context_mode_*。"
   },
   "dev.autoqa": {
     "label": "自动 QA",
@@ -3243,9 +3243,9 @@ export const settingsZh: Record<string, { label: string; description?: string; o
     "label": "受限文件夹",
     "description": "这些文件夹及其子项中的读取、写入、编辑、搜索和命令都需要明确批准，不受当前审批模式或已记住授权影响。命令按运行目录匹配。填写路径 JSON 列表，例如 [\"~/secrets\"]。"
   },
-  "tools.xdevNotices": {
-    "label": "xd:// 挂载通知",
-    "description": "MCP 或扩展工具挂载、卸载时，显示 xd:// 挂载通知。模型在下一次收到提示时仍会获知变更。"
+  "tools.commandNotices": {
+    "label": "工具命令通知",
+    "description": "在加载或卸载 MCP 与扩展工具命令时显示通知。模型将在下一次收到提示时获知变更。"
   },
   "task.file": {
     "label": "从文件读取子代理任务",

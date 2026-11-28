@@ -1,0 +1,45 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -2202,7 +2202,10 @@
+ 				startPrompt: onPromptAdmitted =>
+ 					session.prompt(text, {
+ 						images,
+-						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
++						...(command.type === "prompt" ? {
++							streamingBehavior: command.streamingBehavior,
++							desktopEditId: command.id?.startsWith("desktop-edit-") ? command.id : undefined,
++						} : {}),
+ 						onPromptAdmitted,
+ 					}),
+ 				results: promptResults,
+diff --git a/packages/coding-agent/src/session/agent-session-types.ts b/packages/coding-agent/src/session/agent-session-types.ts
+--- a/packages/coding-agent/src/session/agent-session-types.ts
++++ b/packages/coding-agent/src/session/agent-session-types.ts
+@@ -472,6 +472,8 @@
+ 
+ /** Options for AgentSession.prompt(). */
+ export interface PromptOptions {
++	/** 桌面编辑重发的 RPC ID，用于确认本次替换消息已写入会话树。 */
++	desktopEditId?: string;
+ 	/** Original submission time when the host has already displayed the prompt. */
+ 	submittedAt?: number;
+ 	/** Whether to expand file-based prompt templates (default: true). */
+diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
+--- a/packages/coding-agent/src/session/agent-session.ts
++++ b/packages/coding-agent/src/session/agent-session.ts
+@@ -9515,7 +9515,13 @@
+ 					synthetic: true,
+ 					userInitiated: options?.userInitiated === true ? true : undefined,
+ 				}
+-			: { role: "user" as const, content: userContent, attribution: promptAttribution, timestamp: submittedAt };
++			: {
++					role: "user" as const,
++					content: userContent,
++					attribution: promptAttribution,
++					timestamp: submittedAt,
++					...(options?.desktopEditId ? { desktopEditId: options.desktopEditId } : {}),
++				};
+ 
+ 		const preludeMessages: AgentMessage[] = [];
+ 		if (eagerTodoPrelude) {

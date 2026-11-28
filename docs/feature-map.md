@@ -1,6 +1,6 @@
 # OMP feature map
 
-Generated from upstream `f40f335845f0b136453d12fec8d6057011082766`. This is an inventory of execution surfaces, not a claim that each surface has been verified. Settings are discovered live using `desktop_settings`; every registry entry uses the settings form.
+Generated from upstream `b55cd1bb664d8ab46ddc77f2a34eb47555dbf1ac`. This is an inventory of execution surfaces, not a claim that each surface has been verified. Settings are discovered live using `desktop_settings`; every registry entry uses the settings form.
 
 | Kind | Capability | Surface |
 |---|---|---|
@@ -189,6 +189,8 @@ Generated from upstream `f40f335845f0b136453d12fec8d6057011082766`. This is an i
 | rpc | `abort` | rpc |
 | rpc | `abort_and_prompt` | rpc |
 | rpc | `abort_and_restore_queue` | rpc |
+| rpc | `abort_and_deliver_queue` | rpc |
+| rpc | `resume` | rpc |
 | rpc | `new_session` | rpc |
 | rpc | `open_session` | rpc |
 | rpc | `get_state` | rpc |
@@ -218,6 +220,7 @@ Generated from upstream `f40f335845f0b136453d12fec8d6057011082766`. This is an i
 | rpc | `set_model` | rpc |
 | rpc | `cycle_model` | rpc |
 | rpc | `get_available_models` | rpc |
+| rpc | `get_model_picker` | rpc |
 | rpc | `set_thinking_level` | rpc |
 | rpc | `cycle_thinking_level` | rpc |
 | rpc | `get_available_thinking_levels` | rpc |
@@ -252,6 +255,7 @@ Generated from upstream `f40f335845f0b136453d12fec8d6057011082766`. This is an i
 | rpc | `logout` | rpc |
 | rpc | `predict_word` | rpc |
 | rpc | `predict_word_feedback` | rpc |
+| rpc | `desktop_fork_context` | rpc |
 | rpc | `btw` | rpc |
 | rpc | `btw_cancel` | rpc |
 | rpc | `get_btw_history` | rpc |

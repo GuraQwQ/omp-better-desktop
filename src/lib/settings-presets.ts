@@ -12,7 +12,7 @@ const common = {
   personality: 'pragmatic',
   'ask.enabled': true, 'async.enabled': true, 'async.widgets': false,
   'grep.enabled': true, 'glob.enabled': true, 'find.enabled': 'auto', 'bash.enabled': true, 'fetch.enabled': true, 'web_search.enabled': true,
-  'tools.xdev': true, 'tools.xdevDocs': 'catalog', 'tools.intentTracing': false, 'tools.speculativeExecution.enabled': false,
+  'tools.commands': true, 'tools.commandDocs': 'catalog', 'tools.intentTracing': false, 'tools.speculativeExecution.enabled': false,
   'composer.predictions': false, 'recap.enabled': false, 'autolearn.enabled': false, 'autolearn.autoContinue': false,
   'prewalk.enabled': false, 'prewalk.auto': 'off', 'task.prewalk': false, 'task.speculativeLaunch': false,
   'task.eager': 'default', 'task.batch': false, 'task.structured': false, 'task.maxConcurrency': 1, 'task.maxRecursionDepth': 1, 'task.enableLsp': false,
@@ -75,7 +75,30 @@ export function settingsPresetFingerprint(snapshot: PresetSettings, preferences:
 export function readSettingsPresetState(value: unknown): PresetState {
   if (value == null) return { version: 1, custom: [] };
   const state = value as PresetState;
+  if (state.version === 1 && Array.isArray(state.custom)) {
+    const migrateTools = (values: Record<string, Value>): Record<string, Value> => {
+      const { 'tools.xdev': enabled, 'tools.xdevDocs': docs, ...rest } = values;
+      return { ...rest, ...(rest['tools.commands'] === undefined && enabled !== undefined ? { 'tools.commands': enabled } : {}),
+        ...(rest['tools.commandDocs'] === undefined && docs !== undefined ? { 'tools.commandDocs': docs } : {}) };
+    };
+    const migrate = (preset: SettingsPreset) => preset?.omp ? { ...preset, omp: migrateTools(preset.omp) } : preset;
+    const migrated: PresetState = { ...state, custom: state.custom.map(migrate), pending: state.pending && migrate(state.pending) };
+    if (typeof state.active?.fingerprint === 'string') {
+      try {
+        const parsed = JSON.parse(state.active.fingerprint);
+        if (parsed.omp && typeof parsed.omp === 'object') {
+          const values = migrateTools(parsed.omp);
+          migrated.active = { ...state.active, fingerprint: JSON.stringify({ desktop: parsed.desktop, omp: Object.fromEntries(PRESET_OMP_KEYS.map(key => [key, values[key]])) }) };
+        }
+      } catch { /* 保留不可解析的旧指纹，由当前配置重新识别预设。 */ }
+    }
+    return validatePresetState(migrated);
+  }
+  return validatePresetState(state);
+}
+
+function validatePresetState(state: PresetState): PresetState {
   const valid = (preset: SettingsPreset) => preset && typeof preset.id === 'string' && typeof preset.name === 'string' && preset.desktop && ['asyncQuestions', 'showTurnNumber', 'notifyOnDone', 'reviews', 'genui'].every(key => typeof preset.desktop[key as keyof PresetDesktop] === 'boolean') && ['explicit', 'auto', 'prefer'].includes(preset.desktop.usage) && preset.omp && PRESET_OMP_KEYS.every(key => typeof preset.omp[key] === typeof common[key as keyof typeof common]) && Object.keys(preset.omp).every(key => PRESET_OMP_KEYS.includes(key));
-  if (state.version !== 1 || !Array.isArray(state.custom) || !state.custom.every(valid) || state.active && (typeof state.active.id !== 'string' || typeof state.active.fingerprint !== 'string') || state.pending && !valid(state.pending)) throw new Error('无法读取已保存的预设，请重试。 / Saved presets could not be read. Retry.');
+  if (state?.version !== 1 || !Array.isArray(state.custom) || !state.custom.every(valid) || state.active && (typeof state.active.id !== 'string' || typeof state.active.fingerprint !== 'string') || state.pending && !valid(state.pending)) throw new Error('无法读取已保存的预设，请重试。 / Saved presets could not be read. Retry.');
   return state;
 }

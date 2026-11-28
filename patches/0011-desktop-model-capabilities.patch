@@ -1,16 +1,16 @@
 diff --git a/packages/coding-agent/src/config/custom-models.ts b/packages/coding-agent/src/config/custom-models.ts
-index 5b507e0..b86943b 100644
+index 2235d857613aa2e3fc5dcb2d871da70ef07eb630..f1cdfd2280ab7647cb87d4ded201ba47040313ab 100644
 --- a/packages/coding-agent/src/config/custom-models.ts
 +++ b/packages/coding-agent/src/config/custom-models.ts
 @@ -12,6 +12,7 @@ import { type ConfigHeaderResolver, type ConfigHeaderSource, createConfigHeaderR
  import { type ModelPatch, mergeCompat, mergeRemoteCompactionConfig } from "./model-patch";
- import { parseModelString } from "@oh-my-pi/pi-tui/overlays/model-selector";
+ import { parseModelString } from "./model-selector";
  import type { ModelOverride, ProviderAuthMode } from "./models-config-schema";
 +import { inferredModelCapabilities } from "./desktop-model-metadata.mjs";
  export interface CustomModelDefinitionLike extends ModelPatch {
  	id: string;
  	api?: Api;
-@@ -109,6 +110,13 @@ export function buildCustomModelOverlay(
+@@ -110,6 +111,13 @@ export function buildCustomModelOverlay(
  }
  
  export function finalizeCustomModel(resolvedModel: CustomModelOverlay, options: CustomModelBuildOptions): Model<Api> {
@@ -24,7 +24,7 @@ index 5b507e0..b86943b 100644
  	const reference = options.useDefaults
  		? resolveModelReference(resolvedModel.id, getBundledModelReferenceIndex())
  		: undefined;
-@@ -176,6 +184,19 @@ export function finalizeCustomModel(resolvedModel: CustomModelOverlay, options: Cu
+@@ -160,6 +168,19 @@ export function finalizeCustomModel(resolvedModel: CustomModelOverlay, options:
  	// Explicit custom limits outrank the catalog `limits-patch` buildModel applied.
  	if (resolvedModel.contextWindow !== undefined) built.contextWindow = resolvedModel.contextWindow;
  	if (resolvedModel.maxTokens !== undefined) built.maxTokens = resolvedModel.maxTokens;

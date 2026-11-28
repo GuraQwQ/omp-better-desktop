@@ -1,0 +1,70 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -2650,11 +2650,14 @@
+ 					return success(
+ 						id,
+ 						"get_entries",
+-						selectRpcEntries(
+-							session.sessionManager.getEntries(),
+-							session.sessionManager.getLeafId(),
+-							command.since,
+-						),
++						{
++							desktopEdit: true,
++							...selectRpcEntries(
++								session.sessionManager.getEntries(),
++								session.sessionManager.getLeafId(),
++								command.since,
++							),
++						},
+ 					);
+ 				} catch (err) {
+ 					return error(id, "get_entries", err instanceof Error ? err.message : String(err), "unknown_since");
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-types.ts b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+@@ -552,7 +552,7 @@
+ 			type: "response";
+ 			command: "get_entries";
+ 			success: true;
+-			data: { entries: SessionEntry[]; leafId: string | null };
++			data: { entries: SessionEntry[]; leafId: string | null; desktopEdit?: boolean };
+ 	  }
+ 	| {
+ 			id?: string;
+diff --git a/packages/coding-agent/src/modes/rpc/wire/state.ts b/packages/coding-agent/src/modes/rpc/wire/state.ts
+--- a/packages/coding-agent/src/modes/rpc/wire/state.ts
++++ b/packages/coding-agent/src/modes/rpc/wire/state.ts
+@@ -346,7 +346,7 @@
+ 		source: "SlashCommandSource",
+ 	},
+ 	SessionEntries: doc(
+-		{ entries: `${JSON_OBJECT}[]`, leafId: "string | null" },
++		{ entries: `${JSON_OBJECT}[]`, leafId: "string | null", "desktopEdit?": "boolean" },
+ 		"OMP-native session entries in append order.",
+ 	),
+ 	SessionTree: doc({ tree: `${JSON_OBJECT}[]`, leafId: "string | null" }, "Raw session tree roots."),
+diff --git a/packages/ai/src/types.ts b/packages/ai/src/types.ts
+--- a/packages/ai/src/types.ts
++++ b/packages/ai/src/types.ts
+@@ -1319,6 +1319,8 @@
+ }
+ 
+ export interface UserMessage {
++	/** 桌面编辑重发所对应的请求 ID。 */
++	desktopEditId?: string;
+ 	role: "user";
+ 	content: string | (TextContent | ImageContent)[];
+ 	/** Original sender and body of a parent-agent IRC steer, for transcript presentation only. */
+diff --git a/packages/coding-agent/src/modes/rpc/wire/content.ts b/packages/coding-agent/src/modes/rpc/wire/content.ts
+--- a/packages/coding-agent/src/modes/rpc/wire/content.ts
++++ b/packages/coding-agent/src/modes/rpc/wire/content.ts
+@@ -90,6 +90,7 @@
+ 	),
+ 	UserMessage: {
+ 		role: "'user'",
++		"desktopEditId?": "string",
+ 		content: "MessageContent",
+ 		"parentIrc?": "ParentIrc",
+ 		"synthetic?": "boolean",

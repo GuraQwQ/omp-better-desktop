@@ -1,0 +1,29 @@
+diff --git a/packages/coding-agent/src/config/settings.ts b/packages/coding-agent/src/config/settings.ts
+--- a/packages/coding-agent/src/config/settings.ts
++++ b/packages/coding-agent/src/config/settings.ts
+@@ -3690,6 +3690,25 @@
+ 
+ 		migrateKokoroSpeechSettings(raw);
+ 
++		// 保留旧版桌面用户的工具发现偏好，新键存在时以新键为准。
++		const toolSettings = isRecord(raw.tools) ? raw.tools : {};
++		for (const [oldKey, newKey] of [
++			["xdev", "commands"],
++			["xdevDocs", "commandDocs"],
++			["xdevInlineDevices", "commandInline"],
++			["xdevNotices", "commandNotices"],
++		]) {
++			const dottedOld = `tools.${oldKey}`;
++			const dottedNew = `tools.${newKey}`;
++			const value = toolSettings[oldKey] ?? raw[dottedOld];
++			if (value !== undefined && !Object.hasOwn(toolSettings, newKey) && !Object.hasOwn(raw, dottedNew)) {
++				toolSettings[newKey] = value;
++				raw.tools = toolSettings;
++			}
++			delete toolSettings[oldKey];
++			delete raw[dottedOld];
++		}
++
+ 		// BM25 tool discovery removal: tools.discoveryMode / tools.essentialOverride /
+ 		// mcp.discoveryMode / mcp.discoveryDefaultServers are gone with no
+ 		// replacement (`tools.commands` stays at its own default). Dead keys are

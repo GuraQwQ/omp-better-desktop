@@ -1,8 +1,8 @@
 diff --git a/packages/agent/src/compaction/compaction.ts b/packages/agent/src/compaction/compaction.ts
-index a5218961856c070ad690173b407b11ba523b63a1..2ca8f80bd0573a0fdf7a97a577664228aeba3bd1 100644
+index f7eab8c0ad3fbbc76cd01165056dc8eddd7d47d4..7acc537330d28a2a2981ccd01f908623b2d3aa2a 100644
 --- a/packages/agent/src/compaction/compaction.ts
 +++ b/packages/agent/src/compaction/compaction.ts
-@@ -66,7 +66,7 @@ import {
+@@ -67,7 +67,7 @@ import {
  	V2_RETAINED_MESSAGE_TOKEN_BUDGET,
  } from "./compaction-v2-streaming";
  import type { CompactionEntry, SessionEntry } from "./entries";
@@ -11,7 +11,7 @@ index a5218961856c070ad690173b407b11ba523b63a1..2ca8f80bd0573a0fdf7a97a577664228
  import {
  	type ConvertToLlm,
  	createCompactionSummaryMessage,
-@@ -109,6 +109,8 @@ import {
+@@ -110,6 +110,8 @@ import {
  export interface CompactionDetails {
  	readFiles: string[];
  	modifiedFiles: string[];
@@ -20,7 +20,7 @@ index a5218961856c070ad690173b407b11ba523b63a1..2ca8f80bd0573a0fdf7a97a577664228
  }
  
  /**
-@@ -1776,13 +1778,12 @@ function buildCompactionV2Reasoning(
+@@ -1784,13 +1786,12 @@ function buildCompactionV2Reasoning(
  }
  
  /**
@@ -38,7 +38,7 @@ index a5218961856c070ad690173b407b11ba523b63a1..2ca8f80bd0573a0fdf7a97a577664228
  	return AIError.is(AIError.classify(previousError), AIError.Flag.AuthFailed) ? nextError : previousError;
  }
  
-@@ -2384,7 +2385,7 @@ export async function compact(
+@@ -2392,7 +2393,7 @@ export async function compact(
  		}
  	}
  
@@ -47,7 +47,7 @@ index a5218961856c070ad690173b407b11ba523b63a1..2ca8f80bd0573a0fdf7a97a577664228
  		throw new NativeCompactionError(nativeCompactionError);
  	}
  	if (!usedRemoteCompaction && nativeSummary === undefined) await ensureExtraContext();
-@@ -2489,7 +2490,11 @@ export async function compact(
+@@ -2497,7 +2498,11 @@ export async function compact(
  		...(shortSummary !== undefined ? { shortSummary } : {}),
  		firstKeptEntryId: nativeSummary !== undefined ? nativeFirstKeptEntryId : firstKeptEntryId,
  		tokensBefore,
@@ -122,7 +122,7 @@ index 24b6b39c35f61136aa8f14a4d6f12e0a2f718da2..e3cd8f490d93099fedae2c88822845db
   * Outcome of a compaction attempt, surfaced by `CommandController.executeCompaction`
   * so callers (e.g. the plan-mode approval flow) can distinguish a deliberate abort
 diff --git a/packages/coding-agent/src/session/compaction-methods.ts b/packages/coding-agent/src/session/compaction-methods.ts
-index 64aaf517a4f406bbd7fd6ff7328309cb0170ffa0..de983cb3367dd05104d95338ad333e76a7908a52 100644
+index a9eda2b6b40905043ed20d83cf8f0a10a31e9f65..1bdfc6e9439d06acf912d13a11e42556d9f70e50 100644
 --- a/packages/coding-agent/src/session/compaction-methods.ts
 +++ b/packages/coding-agent/src/session/compaction-methods.ts
 @@ -28,8 +28,8 @@ export const COMPACTION_METHOD_CHOICES = [
@@ -201,7 +201,7 @@ index 747a4ca42e83f7817c9ceef2e9a071d9fae9a06f..7f7e2837962154e7ef22ff1a247420a9
  	thresholdTokens: cfgCompactionThresholdTokens,
  	reserveTokens: cfgCompactionReserveTokens,
 diff --git a/packages/coding-agent/src/session/session-maintenance.ts b/packages/coding-agent/src/session/session-maintenance.ts
-index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa8adb787a 100644
+index 261cd984ba0a848390d7d81cd17f93ff14be9e21..ad316a83519359cb9362cd18a96021fc0f275115 100644
 --- a/packages/coding-agent/src/session/session-maintenance.ts
 +++ b/packages/coding-agent/src/session/session-maintenance.ts
 @@ -35,6 +35,7 @@ import {
@@ -212,7 +212,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  	prepareCompaction,
  	promptBudgetTokens,
  	RESCUE_SHAKE_CONFIG,
-@@ -77,7 +78,6 @@ import * as snapcompact from "@oh-my-pi/snapcompact";
+@@ -78,7 +79,6 @@ import * as fs from "node:fs/promises";
  import { writeArtifact } from "./artifacts";
  import { cfgOffline } from "../config/auxiliary-model-policy";
  import type { ModelRegistry } from "../config/model-registry";
@@ -220,7 +220,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  import type { Settings } from "../config/settings";
  import type { ExtensionRunner, SessionBeforeCompactResult } from "../extensibility/extensions";
  import type { CompactOptions, ContextUsage } from "../extensibility/extensions/types";
-@@ -111,7 +111,7 @@ import {
+@@ -113,7 +113,7 @@ import {
  import { type CompletionJournal, journalCompletion } from "./model-usage-journal";
  import { isTerminalTextAssistantAnswer } from "./queued-messages";
  import {
@@ -229,7 +229,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  	resolveContextPromotionConfiguredTarget,
  	resolveRoleModelFull,
  } from "./role-models";
-@@ -136,6 +136,7 @@ import {
+@@ -140,6 +140,7 @@ import {
  	cfgCompactionAutoContinue,
  	cfgCompactionEnabled,
  	cfgCompactionMethodOrder,
@@ -237,7 +237,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  	cfgContextPromotionEnabled,
  	cfgSnapcompactShape,
  } from "./context-settings";
-@@ -357,6 +358,7 @@ interface ArmedSpeculation {
+@@ -361,6 +362,7 @@ interface ArmedSpeculation {
  	result: CompactionResult;
  	action: "context-full" | "handoff" | "remote";
  	method: CompactionMethod;
@@ -245,25 +245,25 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  	codexCompaction?: CodexCompactionContext;
  	/** Last branch entry covered by the speculated summary's source snapshot. */
  	snapshotLeafId: string;
-@@ -1473,6 +1475,7 @@ export class SessionMaintenance {
+@@ -1522,6 +1524,7 @@ export class SessionMaintenance {
  											canUseLiveProviderNativeCompaction(candidate, activeModel, effectiveSettings)) &&
  										(!remoteReader || canReplayRemoteCompactionFrom(candidate, remoteReader))
  								: undefined,
 +							selectedMethod === "soft",
  						);
  			if ((requireProviderRemote || remoteReader) && compactionCandidates.length === 0) {
- 				this.#host.emitNotice(
-@@ -1794,7 +1797,8 @@ export class SessionMaintenance {
+ 				// Reached only after an earlier soft pass failed; its warning already named the cause.
+@@ -1845,7 +1848,8 @@ export class SessionMaintenance {
+ 				!compactionCommitted &&
  				!compactionSignal.aborted &&
  				!(error instanceof CompactionCancelledError) &&
- 				selectedMethodIndex >= 0 &&
--				selectedMethodIndex + 1 < methods.length
-+				selectedMethodIndex + 1 < methods.length &&
+-				fallbackMethodIndex !== -1
++				fallbackMethodIndex !== -1 &&
 +				(methods[selectedMethodIndex] !== "remote" || isNativeCompactionUnsupported(error))
  			) {
  				this.#host.emitNotice(
  					"warning",
-@@ -2467,17 +2471,13 @@ export class SessionMaintenance {
+@@ -2565,20 +2569,13 @@ export class SessionMaintenance {
  				error: error instanceof Error ? error.message : String(error),
  			});
  			if (this.#speculation === run) this.#speculation = undefined;
@@ -272,18 +272,22 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
 -			// only moves this cycle to the next configured method. Errors with no
 -			// HTTP status classify by message text, so an unrecognised transient
 -			// failure costs the same single early fallback.
+-			// Native failures arrive wrapped in NativeCompactionError. Endpoint failures
+-			// arrive unwrapped.
 +			// 只有明确不支持的原生能力才允许下一次阈值检查跳过原路由。
  			if (
  				method === "remote" &&
  				model &&
  				!controller.signal.aborted &&
- 				error instanceof NativeCompactionError &&
--				!AIError.retriable(AIError.classify(error.cause, model.api))
+-				!AIError.retriable(
+-					AIError.classify(error instanceof NativeCompactionError ? error.cause : error, model.api),
+-				)
++				error instanceof NativeCompactionError &&
 +				isNativeCompactionUnsupported(error)
  			) {
- 				this.#failedNativeSpeculation = nativeKey;
+ 				this.#failedRemoteSpeculation = remoteKey;
  			}
-@@ -2674,6 +2674,7 @@ export class SessionMaintenance {
+@@ -2775,6 +2772,7 @@ export class SessionMaintenance {
  				method === "remote" && !effectiveSettings.remoteEndpoint
  					? candidate => canUseLiveProviderNativeCompaction(candidate, model, effectiveSettings)
  					: undefined,
@@ -291,7 +295,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  			);
  			if (candidates.length === 0) return clear();
  			const codexCompaction = createCodexCompactionContext({
-@@ -2708,6 +2709,7 @@ export class SessionMaintenance {
+@@ -2809,6 +2807,7 @@ export class SessionMaintenance {
  				},
  				action: method === "remote" ? "remote" : "context-full",
  				method,
@@ -299,7 +303,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  				codexCompaction,
  				snapshotLeafId,
  				contextTokensAtStart: contextTokens,
-@@ -2740,6 +2742,7 @@ export class SessionMaintenance {
+@@ -2841,6 +2840,7 @@ export class SessionMaintenance {
  		const model = this.#model;
  		if (!model) return false;
  		const settings = this.#compactionSettings;
@@ -307,7 +311,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  		if (
  			armed.result.preserveData &&
  			!remotePreserveReusable(armed.result.preserveData, model, resolveMethodSettings(settings, armed.method))
-@@ -3928,66 +3931,32 @@ export class SessionMaintenance {
+@@ -4029,66 +4029,32 @@ export class SessionMaintenance {
  		return candidate;
  	}
  
@@ -390,7 +394,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  		if (!currentModel) {
  			return new Error(
  				"Compaction requires a model with usable credentials, but no authenticated compaction model is available.",
-@@ -3995,7 +3964,7 @@ export class SessionMaintenance {
+@@ -4096,7 +4062,7 @@ export class SessionMaintenance {
  		}
  		return new Error(
  			`Compaction requires usable credentials for ${currentModel.provider}/${currentModel.id}. ` +
@@ -399,7 +403,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  		);
  	}
  
-@@ -4106,7 +4075,7 @@ export class SessionMaintenance {
+@@ -4230,7 +4196,7 @@ export class SessionMaintenance {
  		}
  
  		if (nativeCompactionFailure) throw nativeCompactionFailure.error;
@@ -408,7 +412,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  	}
  
  	async #prepareCompactionFromHooks(
-@@ -6191,6 +6160,7 @@ export class SessionMaintenance {
+@@ -6315,6 +6281,7 @@ export class SessionMaintenance {
  					method === "remote" && !effectiveSettings.remoteEndpoint && liveModel
  						? candidate => canUseLiveProviderNativeCompaction(candidate, liveModel, effectiveSettings)
  						: undefined,
@@ -416,7 +420,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  				);
  				const retrySettings = cfgRetry.get(this.#host.settings);
  				const telemetry = resolveTelemetry(this.#host.agent.telemetry, this.#host.sessionId());
-@@ -6283,7 +6253,7 @@ export class SessionMaintenance {
+@@ -6408,7 +6375,7 @@ export class SessionMaintenance {
  								candidate.api,
  							);
  							if (AIError.is(id, AIError.Flag.AuthFailed)) {
@@ -425,7 +429,7 @@ index b439f445629ac30b33d31ec2197cafb4f67dbe1d..88f3af83c158b4738c6ca183666357fa
  								break;
  							}
  							if (AIError.is(id, AIError.Flag.Timeout)) {
-@@ -6527,7 +6497,10 @@ export class SessionMaintenance {
+@@ -6652,7 +6619,10 @@ export class SessionMaintenance {
  					: reason === "incomplete"
  						? `Incomplete response recovery failed: ${errorMessage}`
  						: `Auto-compaction failed: ${errorMessage}`;

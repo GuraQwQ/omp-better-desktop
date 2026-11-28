@@ -496,7 +496,7 @@ impl Shared {
 		}
 	}
 
-	/// With `tools.xdev`, host tools run through `write` to an `xd://` device,
+	/// With `tools.commands`, host tools run as tool commands inside `bash` calls,
 	/// so update/end events name the transport tool; report the host tool
 	/// instead. `tool_execution_start` precedes `host_tool_call` and keeps the
 	/// transport name.
@@ -948,7 +948,8 @@ impl Client {
 	pub fn call_raw(&self, mut frame: Value) -> Result<Value, Error> {
 		let name = frame.get("type").and_then(Value::as_str)
 			.ok_or_else(|| Error::InvalidArgument("Missing command type".into()))?.to_owned();
-		let id = self.next_id();
+		let id = frame["id"].as_str().filter(|id| id.starts_with("desktop-edit-"))
+			.map(str::to_owned).unwrap_or_else(|| self.next_id());
 		frame["id"] = Value::String(id.clone());
 		let response = self.request(&id, &name, &frame, self.default_timeout)?;
 		Ok(response.data.unwrap_or(Value::Null))
