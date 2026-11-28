@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -36,6 +37,30 @@ pub fn install(root: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(directory.join("index.ts"))
+}
+
+pub fn history(root: &Path, path: &Path) -> Result<Value, String> {
+    let Some(summary) = crate::history::session_summary(root, path)? else {
+        return Ok(Value::Null);
+    };
+    let Some(id) = summary["id"].as_str() else {
+        return Ok(Value::Null);
+    };
+    let key = format!("{:x}", Sha256::digest(id.as_bytes()));
+    let path = root.join("swarm").join(&key[..32]).join("state.json");
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut state = serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())?;
+    let Some(snapshot) = state.get_mut("snapshot").filter(|value| {
+        value["schemaVersion"] == 1 && value["members"].is_array() && value["messages"].is_array()
+    }) else {
+        return Err("协作记录格式无法读取。 / Invalid collaboration record.".into());
+    };
+    snapshot["rootSessionId"] = json!(id);
+    Ok(snapshot.take())
 }
 
 // 使用标准扩展状态事件回传，控制消息不会进入模型或对话历史。

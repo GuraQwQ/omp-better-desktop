@@ -77,6 +77,7 @@ export interface DesktopCommands {
   'session.open': Command<Cwd & { path?: string }, { id: string; cwd: string; path: string | null; state: Json }>;
   'session.open_side': Command<Cwd & FilePath & { tools: 'none' | 'read' | 'all' }, { id: string; cwd: string; path: string; state: Json }>;
   'session.rpc': Command<Id & { command: Json }, Json>;
+  'swarm.history': Command<FilePath, import('./agents-state').SwarmSnapshot | null>;
   'swarm.control': Command<Id & { action: 'status' | 'enable' | 'disable' | 'create' | 'add' | 'post' | 'stop' | 'resume'; args?: Json }, Json>;
   'session.ui': Command<Id & { response: Json }, null>;
   'session.close': Command<Id, { path: string | null }>;

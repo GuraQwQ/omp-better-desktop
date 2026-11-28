@@ -458,6 +458,7 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
                 text(&request, "tools")?,
             )
         }
+        "swarm.history" => swarm::history(root, Path::new(text(&request, "path")?)),
         "swarm.control" => {
             let action = text(&request, "action")?;
             if !matches!(action, "status" | "disable" | "stop")

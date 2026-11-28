@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUp, ChevronRight, RefreshCw, Square, Users } from 'lucide-react';
+import { ArrowLeft, ArrowUp, RefreshCw, Square, Users } from 'lucide-react';
 import { request, rpc } from '../lib/bridge';
 import { agentStatus, mergeAgentSnapshot, mergeAgentMessages, terminalAgent, visibleAgents, type AgentView, type SessionUpdater } from '../lib/agents-state';
 import { enrichToolMessages, normalizeHistoryMessages } from '../lib/session-state';
@@ -7,7 +7,6 @@ import type { SubagentMessages, SubagentSnapshot } from '../generated/rpc-wire';
 import type { Copy } from '../lib/i18n';
 import type { Language, Message, SessionView } from '../lib/types';
 import AgentTranscript from './AgentTranscript';
-import SwarmPanel from './SwarmPanel';
 import './agents.css';
 
 const subscriptionOwners = new Map<string, symbol>();
@@ -28,8 +27,8 @@ function detailSubscription(id: string, onError: (error: unknown) => void): () =
   };
 }
 
-type Props = { session?: SessionView; language: Language; t: Copy; swarmEnabled?: boolean; showDebugMessages?: boolean; onSessionUpdate?: SessionUpdater; focusAgentId?: string; onAgentFocused?: () => void };
-export default function AgentsPanel({ session, language, t, swarmEnabled = false, showDebugMessages, onSessionUpdate, focusAgentId, onAgentFocused }: Props) {
+type Props = { session?: SessionView; language: Language; t: Copy; showDebugMessages?: boolean; onSessionUpdate?: SessionUpdater; focusAgentId?: string; onAgentFocused?: () => void };
+export default function AgentsPanel({ session, language, t, showDebugMessages, onSessionUpdate, focusAgentId, onAgentFocused }: Props) {
   const zh = language === 'zh';
   const [baseline, setBaseline] = useState<SubagentSnapshot[]>([]);
   const [selected, setSelected] = useState('');
@@ -40,7 +39,6 @@ export default function AgentsPanel({ session, language, t, swarmEnabled = false
   const [notice, setNotice] = useState('');
   const [steer, setSteer] = useState('');
   const [busy, setBusy] = useState(false);
-  const [nativeOpen, setNativeOpen] = useState(false);
   const latest = useRef({ session, onSessionUpdate }); latest.current = { session, onSessionUpdate };
   const revision = useRef(0), transcriptRevision = useRef(0), cursor = useRef(0), operation = useRef(false), readingFor = useRef<number | undefined>(undefined);
   const agents = useMemo(() => visibleAgents(session ? { ...session, agents: mergeAgentSnapshot(session.agents, baseline) } : undefined), [session, baseline]);
@@ -64,7 +62,7 @@ export default function AgentsPanel({ session, language, t, swarmEnabled = false
     finally { if (revision.current === generation) setLoading(false); }
   }
   useEffect(() => { setBaseline([]); setSelected(''); setHistory([]); setError(''); setNotice(''); void load(); return () => { revision.current++; transcriptRevision.current++; }; }, [session?.id, session?.state.sessionId, session?.historyOnly]);
-  useEffect(() => { if (focusAgentId) { setSelected(focusAgentId); setNativeOpen(true); onAgentFocused?.(); } }, [focusAgentId, onAgentFocused]);
+  useEffect(() => { if (focusAgentId) { setSelected(focusAgentId); onAgentFocused?.(); } }, [focusAgentId, onAgentFocused]);
   useEffect(() => {
     if (!session || session.historyOnly || !selected) return;
     let active = true;
@@ -132,10 +130,8 @@ export default function AgentsPanel({ session, language, t, swarmEnabled = false
   }
 
   const activeCount = agents.filter(item => !terminalAgent(item.status)).length;
-  const hasSwarm = swarmEnabled && !!session?.swarm?.title;
-  return <div className={`agents-panel${hasSwarm ? ' with-swarm' : ''}${nativeOpen ? ' native-open' : ''}`}>
-    {swarmEnabled && session && <SwarmPanel key={`${session.id}:${session.state.sessionId ?? ''}`} session={session} language={language} showDebugMessages={showDebugMessages} onSessionUpdate={onSessionUpdate} />}
-    <details className={`native-agents${hasSwarm ? '' : ' standalone'}`} open={!hasSwarm || nativeOpen} onToggle={event => { if (hasSwarm && event.target === event.currentTarget) setNativeOpen(event.currentTarget.open); }}><summary hidden={!hasSwarm}><ChevronRight size={13} />{zh ? 'OMP 子代理与通信' : 'OMP agents and messages'}<span>{agents.length}</span></summary><div className="native-agents-body"><div className="agents-heading"><h3><Users size={14} />{zh ? '子代理' : 'Subagents'}<span>{activeCount ? zh ? `${activeCount} 个运行中` : `${activeCount} active` : agents.length ? zh ? `${agents.length} 个已结束` : `${agents.length} finished` : ''}</span></h3>{live && <button className="icon-button" aria-label={zh ? '刷新子代理' : 'Refresh agents'} disabled={loading} onClick={() => void load()}><RefreshCw size={13} /></button>}</div>
+  return <div className="agents-panel">
+    <div className="native-agents-body"><div className="agents-heading"><h3><Users size={14} />{zh ? '子代理' : 'Subagents'}<span>{activeCount ? zh ? `${activeCount} 个运行中` : `${activeCount} active` : agents.length ? zh ? `${agents.length} 个已结束` : `${agents.length} finished` : ''}</span></h3>{live && <button className="icon-button" aria-label={zh ? '刷新子代理' : 'Refresh agents'} disabled={loading} onClick={() => void load()}><RefreshCw size={13} /></button>}</div>
     {error && <p className="agents-error" role="alert">{error}</p>}
     {notice && <p className="agents-notice" role="status">{notice}</p>}
     {selected ? <section className="agent-detail">
@@ -149,7 +145,7 @@ export default function AgentsPanel({ session, language, t, swarmEnabled = false
       {canControl && <form className="agent-steer" onSubmit={event => { event.preventDefault(); void control('steer_subagent'); }}><label htmlFor="agent-steer-message">{zh ? '补充指令' : 'Send an instruction'}</label><textarea id="agent-steer-message" rows={2} value={steer} disabled={busy} onChange={event => setSteer(event.target.value)} placeholder={zh ? '在下一步骤补充要求…' : 'Add guidance for the next step…'} /><div><button className="quiet-button" type="button" disabled={busy} onClick={() => void control('cancel_subagent')}><Square size={12} />{zh ? '停止子代理' : 'Stop agent'}</button><button className="secondary-button" disabled={busy || !steer.trim()}><ArrowUp size={13} />{busy ? t.loading : zh ? '发送' : 'Send'}</button></div></form>}
     </section> : loading && !agents.length ? <p className="panel-empty">{t.loading}</p> : agents.length ? <div className="agents-list">{agents.map(agent => <AgentRow key={`${agent.id}:${agent.parentToolCallId ?? ''}`} agent={agent} zh={zh} onOpen={() => setSelected(agent.id)} />)}</div> : <p className="panel-empty">{zh ? '子代理开始工作后，进度会显示在这里。' : 'Subagent progress will appear here when work starts.'}</p>}
     {!!session?.agents?.peers.length && <section className="peer-feed"><h3>{zh ? '协作消息' : 'Peer messages'}</h3><ol>{session.agents.peers.slice(-100).map(message => <li key={message.id}><div><strong>{message.from}</strong><span>→ {message.to}</span><time dateTime={new Date(message.timestamp).toISOString()}>{new Date(message.timestamp).toLocaleTimeString(language === 'zh' ? 'zh-CN' : 'en', { hour: '2-digit', minute: '2-digit' })}</time></div><p>{message.text}</p></li>)}</ol></section>}
-    </div></details>
+    </div>
   </div>;
 }
 

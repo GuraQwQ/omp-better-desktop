@@ -88,6 +88,7 @@ export class Runtime {
       if (input.action === 'create') {
         const goal = typeof args.task === 'string' && args.task.trim() ? args.task.trim() : text(args.title, '协作目标');
         const title = typeof args.title === 'string' ? args.title.trim() : goal;
+        await this.context.sessionManager.ensureOnDisk();
         await this.change(state => {
           if (state.snapshot.title) {
             if (state.snapshot.title !== title || state.snapshot.task !== goal) throw Error('当前会话已建立协作，请通过公告板补充目标或恢复原协作。');

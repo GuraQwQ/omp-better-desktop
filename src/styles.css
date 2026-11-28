@@ -160,6 +160,9 @@ kbd { font-size: 12px; color: var(--muted); }
 .model-picker button:hover { background: var(--hover); }
 .model-picker strong { font-size: 12px; font-weight: var(--weight-medium); }
 .model-picker p { padding: 12px 8px; margin: 0; color: var(--muted); }
+.model-catalog-diagnostics { padding: 6px 8px; color: var(--muted); font-size: var(--text-small); }
+.model-catalog-diagnostics summary { cursor: pointer; }
+.model-catalog-diagnostics pre { max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .spacer { flex: 1; }
 .send-button { width: 29px; height: 29px; border-radius: 8px; color: var(--on-accent); background: var(--accent); display: flex; align-items: center; justify-content: center; }
 .send-button:disabled { background: var(--hover); color: var(--muted); opacity: 1; }

@@ -58,7 +58,7 @@ export class SessionLifecycle {
         source = { ...clearQuestions(this.current[source.id] ?? source), path: closed.path ?? undefined, historyOnly: true };
         this.put(source);
       }
-      const existing = Object.values(this.current).find(value => !value.historyOnly && !this.isReleased(value.id) && (source?.path ? sessionKey(value) === sessionKey(source) : value.hidden && !value.messages.length && sessionPathKey(value.cwd) === sessionPathKey(cwd) && (options.canReuse?.(value) ?? true)));
+      const existing = Object.values(this.current).find(value => !value.historyOnly && !this.isReleased(value.id) && (source?.path ? sessionKey(value) === sessionKey(source) : value.hidden && !value.messages.length && !value.swarm?.title && sessionPathKey(value.cwd) === sessionPathKey(cwd) && (options.canReuse?.(value) ?? true)));
       const recovering = this.recovering.get(key);
       if (recovering && this.isReleased(recovering.id)) this.recovering.delete(key);
       const opened = existing ?? this.recovering.get(key) ?? await this.transport.request('session.open', { cwd, path: source?.path });
