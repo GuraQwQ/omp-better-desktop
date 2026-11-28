@@ -4,7 +4,7 @@ export type Json = Record<string, any>;
 export type ColorPalette = 'obsidian' | 'classic' | 'claude' | 'omp' | 'custom';
 export type CustomAccent = Record<'light' | 'dark', string>;
 export type SideQuestionTools = 'none' | 'read' | 'all';
-export interface Preferences { language: Language; theme: 'system' | 'light' | 'dark'; palette?: ColorPalette; customAccent?: CustomAccent; motion?: MotionLevel; showTurnNumber?: boolean; notifyOnDone?: boolean; asyncQuestions?: boolean; sideQuestionTools?: SideQuestionTools; features?: Partial<Record<'reviews' | 'browser' | 'cards' | 'externalSessions' | 'swarm' | 'debugMessages', boolean>>; shortcuts?: Record<string, string>; generativeUI?: import('./genui-config').GenUIConfiguration }
+export interface Preferences { language: Language; theme: 'system' | 'light' | 'dark'; palette?: ColorPalette; customAccent?: CustomAccent; motion?: MotionLevel; showTurnNumber?: boolean; notifyOnDone?: boolean; asyncQuestions?: boolean; sideQuestionTools?: SideQuestionTools; features?: Partial<Record<'reviews' | 'browser' | 'cards' | 'externalSessions' | 'swarm' | 'debugMessages', boolean>>; shortcuts?: Record<string, string>; inputMenus?: import('./input-menu').InputMenus; generativeUI?: import('./genui-config').GenUIConfiguration }
 export interface Project { path: string; name: string }
 export interface RuntimeRecord { path: string; version: string; revision?: string }
 export interface Bootstrap { dataRoot: string; runtime: RuntimeRecord | null; preferences: Preferences; projects: Project[] }

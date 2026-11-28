@@ -4,10 +4,14 @@ use std::{
     process::Command,
 };
 
-pub fn runtime_environment(root: &Path) -> [(&'static str, PathBuf); 4] {
+pub fn runtime_environment(root: &Path) -> [(&'static str, PathBuf); 5] {
     let root = external_path(root);
     [
         ("OMP_USER_ROOT", root.join("omp")),
+        (
+            "BUN_INSTALL_CACHE_DIR",
+            root.join("cache/community/npm/bun"),
+        ),
         // 原生加载器早于 OMP 配置初始化，必须显式传入缓存目录。
         ("PI_NATIVES_DIR", root.join("cache/natives")),
         ("TEMP", root.join("cache/tmp")),

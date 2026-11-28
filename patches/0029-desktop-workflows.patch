@@ -1,0 +1,317 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -11,6 +11,7 @@
+  * - Prompt completion: one `prompt_result` per accepted prompt, correlated by the command `id`
+  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
+  */
++import { DesktopWorkflows } from "./desktop-workflows";
+ import * as fs from "node:fs";
+ import * as path from "node:path";
+ import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+@@ -1650,10 +1651,11 @@
+ 	const btw = new RpcBtwController(session, output);
+ 	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
+ 	const goalController = new RpcGoalController(session, () => void settleWatcher.check());
++	const desktopWorkflows = new DesktopWorkflows(session, () => void settleWatcher.check());
+ 	// A scheduled or held goal turn will start a turn: every settle report treats it as busy,
+ 	// and any report of "not settled" for that reason is later closed by `session_settled`.
+ 	const goalTurnScheduled = watchedScheduledTurnProbe(
+-		() => goalController.continuationPending,
++		() => goalController.continuationPending || desktopWorkflows.looping,
+ 		() => settleWatcher,
+ 	);
+ 	const settleWatcher = new RpcSessionSettleWatcher(session, output, goalTurnScheduled);
+@@ -1699,6 +1701,7 @@
+ 	const withSessionChange = async <T>(change: () => Promise<T>): Promise<T> => {
+ 		sessionChangesInProgress++;
+ 		try {
++			await desktopWorkflows.changeSession();
+ 			return await change();
+ 		} finally {
+ 			sessionChangesInProgress--;
+@@ -2040,6 +2043,7 @@
+ 			// Close the realtime call (microphone, socket) before the session it delegates into.
+ 			dictationBridge.dispose();
+ 			await liveBridge.stop();
++			await desktopWorkflows.changeSession().catch(error => logger.error(String(error)));
+ 			await session.dispose();
+ 			// Releasing the session's leases starts private unit shutdown, but
+ 			// process.exit() cannot await the host's registered exit callback.
+@@ -2270,6 +2274,9 @@
+ 				const controller = new AbortController();
+ 				builtinCommandAborts.add(controller);
+ 				try {
++					if (command.resource === "workflows" && process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1") {
++						return success(id, "desktop_manage", await desktopWorkflows.handle(command.action, command.args ?? {}, controller.signal));
++					}
+ 					const result = await desktopManage(session, command, {
+ 						mcpManager: options.mcpManager,
+ 						signal: controller.signal,
+@@ -2355,6 +2362,7 @@
+ 
+ 			case "abort": {
+ 				goalController.stopForHostAbort();
++				desktopWorkflows.cancelLoop();
+ 				abortBuiltinCommands("RPC command aborted by host");
+ 				await session.abort({ reason: USER_INTERRUPT_LABEL });
+ 				return success(id, "abort");
+@@ -2366,6 +2374,7 @@
+ 				// abort()'s stranded-queue drain can run it.
+ 				const restored = session.clearQueue({ forInterrupt: true });
+ 				goalController.stopForHostAbort();
++				desktopWorkflows.cancelLoop();
+ 				abortBuiltinCommands("RPC command aborted by host");
+ 				await session.abort({
+ 					reason: USER_INTERRUPT_LABEL,
+diff --git a/packages/coding-agent/src/modes/rpc/desktop-workflows.ts b/packages/coding-agent/src/modes/rpc/desktop-workflows.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/coding-agent/src/modes/rpc/desktop-workflows.ts
+@@ -0,0 +1,246 @@
++import * as fs from "node:fs/promises";
++import * as path from "node:path";
++import { CONFIG_DIR_NAME, isEnoent, prompt } from "@oh-my-pi/pi-utils";
++import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
++import { invalidate } from "../../capability";
++import { formatModelStringWithRouting } from "../../config/model-resolver";
++import omfgUserPrompt from "../../prompts/system/omfg-user.md" with { type: "text" };
++import type { AgentSession } from "../../session/agent-session";
++import { TtsrToolInspector } from "../../session/ttsr-outputs";
++import { writeFileAtomically } from "../../utils/atomic-file";
++import { type VibeOwnerScope, VibeSessionRegistry } from "../../vibe/runtime";
++import {
++	buildOmfgRuleForPath,
++	historyOutputs,
++	type ParsedGeneratedRule,
++	parseGeneratedRule,
++	validateParsedRuleAgainstAssistantHistory,
++} from "../controllers/omfg-rule";
++import { evaluateLoopCondition } from "../loop-condition";
++import { consumeLoopLimitIteration, createLoopLimitRuntime, isLoopLimitExhausted, parseLoopArgs } from "../loop-limit";
++import { cfgLoopConditionTimeoutMs } from "../settings";
++
++interface WorkflowState {
++	vibe: boolean;
++	loop: boolean;
++	iterations: number;
++	message?: string;
++}
++
++export class DesktopWorkflows {
++	#vibe?: { tools: string[]; owner: VibeOwnerScope };
++	#loop?: AbortController;
++	#iterations = 0;
++	#message?: string;
++	#candidate?: ParsedGeneratedRule & { id: string; sessionId: string; matched: boolean };
++	#changingVibe = false;
++
++	constructor(
++		private readonly session: AgentSession,
++		private readonly settled: () => void,
++	) {}
++
++	get looping(): boolean {
++		return this.#loop !== undefined;
++	}
++
++	cancelLoop(): void {
++		this.#loop?.abort();
++	}
++
++	async changeSession(switched = false): Promise<void> {
++		this.cancelLoop();
++		this.#candidate = undefined;
++		if (!switched) return this.#setVibe(false);
++		const previous = this.#vibe;
++		if (!previous) return;
++		this.#vibe = undefined;
++		this.session.setVibeModeState(undefined);
++		await Promise.all([
++			this.session.removeVibeToolsPreservingActive(),
++			VibeSessionRegistry.global().suspendScope(previous.owner, this.session.asyncJobManager),
++		]);
++	}
++
++	async handle(action: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
++		switch (action) {
++			case "status":
++				return this.#status();
++			case "vibe": {
++				if (typeof args.enabled !== "boolean") throw new Error("Set enabled to true or false.");
++				if (this.looping) throw new Error("Stop the loop before changing Vibe mode.");
++				await this.#setVibe(args.enabled);
++				return this.#status();
++			}
++			case "loop_start": {
++				const input = args.input;
++				if (typeof input !== "string") throw new Error("Enter a loop request.");
++				this.#startLoop(input);
++				return this.#status();
++			}
++			case "loop_stop":
++				if (this.looping) {
++					this.cancelLoop();
++					await this.session.abort();
++				}
++				return this.#status();
++			case "rule_generate":
++				return this.#generate(args, signal);
++			case "rule_save":
++				return this.#save(args);
++			default:
++				throw new Error("Unknown desktop workflow.");
++		}
++	}
++
++	#status(): WorkflowState {
++		return { vibe: !!this.#vibe, loop: this.looping, iterations: this.#iterations, message: this.#message };
++	}
++
++	#parent() {
++		const session = this.session;
++		return {
++			getAgentId: () => session.getAgentId() ?? null,
++			getSessionId: () => session.sessionManager.getSessionId(),
++			getSessionFile: () => session.sessionManager.getSessionFile() ?? null,
++			sessionManager: session.sessionManager,
++			asyncJobManager: session.asyncJobManager,
++			settings: session.settings,
++			getActiveModelString: () => session.model ? formatModelStringWithRouting(session.model) : undefined,
++		};
++	}
++
++	async #setVibe(enabled: boolean): Promise<void> {
++		if (this.#changingVibe) throw new Error("Vibe mode is changing.");
++		if (enabled === !!this.#vibe) return;
++		const session = this.session;
++		const registry = VibeSessionRegistry.global();
++		this.#changingVibe = true;
++		try {
++			if (enabled) {
++				if (session.isBusyForSnapshot || session.getPlanModeState()?.enabled || session.getGoalModeState()?.enabled)
++					throw new Error("Wait for the session to settle and exit plan or goal mode before starting Vibe.");
++				const tools = session.getEnabledToolNames();
++				const owner = registry.ownerScope(this.#parent());
++				registry.activateScope(owner);
++				await session.activateVibeTools(session.hasBuiltInTool("todo") ? ["read", "todo"] : ["read"]);
++				this.#vibe = { tools, owner };
++				session.setVibeModeState({ enabled: true });
++			} else if (this.#vibe) {
++				const { tools, owner } = this.#vibe;
++				await session.withQueueDrainPaused(async () => {
++					if (session.isStreaming) await session.abort();
++					await registry.killAll(this.#parent(), owner);
++					await session.deactivateVibeTools(tools);
++					session.setVibeModeState(undefined);
++				});
++				this.#vibe = undefined;
++			}
++		} finally {
++			this.#changingVibe = false;
++		}
++	}
++
++	#startLoop(input: string): void {
++		const session = this.session;
++		if (this.looping || session.isBusyForSnapshot || session.getGoalModeState()?.enabled)
++			throw new Error("Wait for the session to settle and exit goal mode before starting a loop.");
++		const args = parseLoopArgs(input);
++		if (typeof args === "string") throw new Error(args);
++		if (!args.prompt || args.prompt.startsWith("/")) throw new Error("Enter the message to repeat.");
++		const controller = new AbortController();
++		const { signal } = controller;
++		const message = args.prompt;
++		const sessionId = session.sessionManager.getSessionId();
++		const isSessionCurrent = () => !session.isDisposed && session.sessionManager.getSessionId() === sessionId;
++		const limit = createLoopLimitRuntime(args.limit);
++		this.#loop = controller;
++		this.#iterations = 0;
++		this.#message = undefined;
++		const run = async () => {
++			while (!signal.aborted && isSessionCurrent() && !isLoopLimitExhausted(limit)) {
++				await session.waitForIdle();
++				if (signal.aborted || !isSessionCurrent() || isLoopLimitExhausted(limit)) break;
++				if (args.condition && this.#iterations > 0) {
++					const verdict = await evaluateLoopCondition(args.condition, {
++						cwd: session.sessionManager.getCwd(),
++						timeoutMs: cfgLoopConditionTimeoutMs.get(session.settings),
++						signal,
++						sessionId,
++						sessionFile: session.sessionManager.getSessionFile(),
++						isSessionCurrent,
++					});
++					if (verdict.kind !== "continue") {
++						if (verdict.kind !== "aborted") this.#message = verdict.message;
++						break;
++					}
++				}
++				if (signal.aborted || !isSessionCurrent() || !consumeLoopLimitIteration(limit)) break;
++				this.#iterations++;
++				await session.prompt(message);
++			}
++		};
++		setImmediate(() => {
++			void run().catch(error => {
++				if (!signal.aborted) this.#message = String(error);
++			}).finally(() => {
++				this.#message ??= signal.aborted ? "Loop stopped." : "Loop finished.";
++				this.#loop = undefined;
++				this.settled();
++			});
++		});
++	}
++
++	async #generate(args: Record<string, unknown>, signal: AbortSignal) {
++		const complaint = typeof args.complaint === "string" ? args.complaint.trim() : "";
++		if (!complaint) throw new Error("Describe the behavior to correct.");
++		const session = this.session;
++		if (!session.model) throw new Error("Select a model before generating a rule.");
++		const sessionId = session.sessionManager.getSessionId();
++		const prior = this.#candidate;
++		// 生成失败时保留上一版可保存的预览。
++		const previousRule = prior?.sessionId === sessionId ? prior.fileContent : undefined;
++		const feedback = typeof args.feedback === "string" ? args.feedback.trim() : undefined;
++		const promptText = prompt.render(omfgUserPrompt, {
++			complaint, ...(feedback && previousRule ? { previousRule, feedback } : {}),
++		});
++		const { replyText } = await session.runEphemeralTurn({ promptText, purpose: "omfg", dedupeReply: false, signal });
++		const parsed = parseGeneratedRule(replyText);
++		if ("error" in parsed) throw new Error(parsed.error);
++		const inspector = new TtsrToolInspector(() => session.agent.state.tools, () => session.sessionManager.getCwd());
++		const result = await validateParsedRuleAgainstAssistantHistory(parsed, historyOutputs(session.messages, inspector),
++			parsed.rule.question !== undefined ? session.ruleJudge() : undefined);
++		signal.throwIfAborted();
++		if (sessionId !== session.sessionManager.getSessionId()) throw new Error("Conversation changed.");
++		const id = crypto.randomUUID();
++		this.#candidate = { ...result.candidate, id, sessionId, matched: result.validation.matched };
++		return { id, name: result.candidate.rule.name, content: result.candidate.fileContent, matched: result.validation.matched };
++	}
++
++	async #save(args: Record<string, unknown>) {
++		const candidate = this.#candidate;
++		const session = this.session;
++		const scope = args.scope;
++		if (!candidate || args.id !== candidate.id || candidate.sessionId !== session.sessionManager.getSessionId())
++			throw new Error("Generate a rule preview before saving.");
++		if (scope !== "project" && scope !== "user") throw new Error("Select a rule scope.");
++		if (!candidate.matched && args.confirmUnmatched !== true) throw new Error("Confirm the rule when no match could be verified.");
++		const dir = scope === "user" ? session.settings.getAgentDir() : path.join(session.sessionManager.getCwd(), CONFIG_DIR_NAME);
++		const rules = path.join(dir, "rules");
++		const file = path.join(rules, candidate.rule.name + ".md");
++		await fs.mkdir(rules, { recursive: true });
++		const saved = await withFileLock(file, async () => {
++			if (this.#candidate !== candidate) throw new Error("Rule preview changed.");
++			const old = await fs.readFile(file, "utf8").catch(error => { if (!isEnoent(error)) throw error; });
++			if (old !== undefined && args.overwrite !== String(Bun.hash(old))) return { overwrite: String(Bun.hash(old)), path: file };
++			await writeFileAtomically(file, candidate.fileContent);
++			this.#candidate = undefined;
++			invalidate(file);
++			invalidate(rules);
++			session.ttsrManager?.addRule(buildOmfgRuleForPath(candidate.rule.name, candidate.fileContent, file, scope));
++			return { path: file };
++		});
++		return saved;
++	}
++}
++

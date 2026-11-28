@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { Command, File, Puzzle, Sparkles } from 'lucide-react';
+import { File } from 'lucide-react';
+import InputMenuIcon from './InputMenuIcon';
+import type { MenuOverride } from '../lib/input-menu';
 import { request } from '../lib/bridge';
 import { fileMentionAt, insertFileMention, matchingFiles } from '../lib/file-mentions';
 import type { Copy } from '../lib/i18n';
@@ -9,9 +11,9 @@ import './composer-input.css';
 import MotionPresence from './MotionPresence';
 import FileName from './FileName';
 
-export default function ComposerInput({ value, onChange, onSend, onRecall, disabled, cwd, t, textareaRef, commands = [], language, onCommandsOpen }: {
+export default function ComposerInput({ value, onChange, onSend, onRecall, disabled, cwd, t, textareaRef, commands = [], language, onCommandsOpen, overrides, openResource }: {
   value: string; onChange: (text: string) => void; onSend: () => void; onRecall?: () => void; disabled: boolean; cwd: string; t: Copy; textareaRef: RefObject<HTMLTextAreaElement | null>;
-  commands?: CatalogEntry[]; language?: Language; onCommandsOpen?: () => void;
+  commands?: CatalogEntry[]; overrides?: Record<string, MenuOverride>; language?: Language; onCommandsOpen?: () => void; openResource?: (entry: CatalogEntry) => void;
 }) {
   const [caret, setCaret] = useState(0);
   const newlineCaret = useRef<number | null>(null);
@@ -31,7 +33,7 @@ export default function ComposerInput({ value, onChange, onSend, onRecall, disab
   const mention = available && cwd ? fileMentionAt(value, caret) : null;
   const slash = available && !mention ? slashCommandAt(value, caret) : null;
   const uiLanguage = language ?? (/[\u3400-\u9fff]/.test(t.prompt) ? 'zh' : 'en');
-  const commandItems = slash ? matchingSlashCommands(commands, slash.query, uiLanguage) : [];
+  const commandItems = slash ? matchingSlashCommands(commands, slash.query, uiLanguage, overrides) : [];
   const files = listing?.cwd === cwd ? matchingFiles(listing.files, mention?.query ?? '') : [];
   const mentionOpen = !!mention;
   const slashOpen = !!slash;
@@ -57,6 +59,12 @@ export default function ComposerInput({ value, onChange, onSend, onRecall, disab
   };
   const chooseCommand = (item: SlashCompletion) => {
     if (!slash) return;
+    if (item.entry.resource && openResource) {
+      onChange(value.slice(0, slash.start) + value.slice(slash.end));
+      setDismissed(true);
+      openResource(item.entry);
+      return;
+    }
     const next = insertSlashCommand(value, slash, item.token);
     onChange(next.text); setDismissed(true);
     requestAnimationFrame(() => { textareaRef.current?.focus(); textareaRef.current?.setSelectionRange(next.caret, next.caret); setCaret(next.caret); });
@@ -67,7 +75,7 @@ export default function ComposerInput({ value, onChange, onSend, onRecall, disab
       {!files.length && <p role={error ? 'alert' : 'status'}>{error || (listing?.cwd === cwd ? t.noResults : t.loading)}</p>}
     </div></div></MotionPresence>
     <MotionPresence open={slashOpen}><div className="file-mention-menu slash-completion-menu ui-menu"><div className="file-mention-heading">{uiLanguage === 'zh' ? '命令与技能' : 'Commands & skills'}<span>↑ ↓　Tab ↵</span></div><div id={menuId} role="listbox" aria-label={uiLanguage === 'zh' ? '命令与技能' : 'Commands & skills'}>
-      {commandItems.map((item, index) => { const Icon = item.group === 'skills' ? Sparkles : item.group === 'extensions' ? Puzzle : Command; return <Fragment key={item.token}>{commandItems[index - 1]?.group !== item.group && <div className="slash-completion-group" role="presentation">{groupLabels[item.group]}</div>}<button type="button" id={`${menuId}-${index}`} role="option" aria-selected={index === active} ref={index === active ? activeOption : undefined} className={index === active ? 'is-active' : ''} title={item.description} onPointerDown={event => event.preventDefault()} onPointerMove={() => setActive(index)} onClick={() => chooseCommand(item)}><Icon size={14} /><span className="slash-completion-copy"><strong>/{item.token}</strong>{item.description && <small>{item.description}</small>}</span></button></Fragment>; })}
+      {commandItems.map((item, index) => { return <Fragment key={item.id}>{commandItems[index - 1]?.group !== item.group && <div className="slash-completion-group" role="presentation">{groupLabels[item.group]}</div>}<button type="button" id={`${menuId}-${index}`} role="option" aria-selected={index === active} ref={index === active ? activeOption : undefined} className={index === active ? 'is-active' : ''} title={item.description} onPointerDown={event => event.preventDefault()} onPointerMove={() => setActive(index)} onClick={() => chooseCommand(item)}><InputMenuIcon icon={item.icon} svg={item.svg} fallback={item.group === 'skills' ? 'sparkles' : item.group === 'extensions' ? 'puzzle' : 'command'} /><span className="slash-completion-copy"><strong>{item.label === item.token ? `/${item.token}` : item.label}{!item.entry.resource && item.label !== item.token && <span className="input-menu-alias">/{item.token}</span>}</strong>{item.description && <small>{item.description}</small>}</span></button></Fragment>; })}
       {!commandItems.length && <p role="status">{t.noResults}</p>}
     </div></div></MotionPresence>
     <textarea ref={textareaRef} disabled={disabled} rows={2} value={value} aria-label={t.prompt} placeholder={t.prompt} title={t.mentionHint} aria-autocomplete="list" aria-controls={open ? menuId : undefined} aria-activedescendant={open && count ? `${menuId}-${Math.min(active, count - 1)}` : undefined}

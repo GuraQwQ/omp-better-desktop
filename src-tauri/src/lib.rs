@@ -117,6 +117,54 @@ fn config(root: &Path) -> Result<Value, String> {
     Ok(cfg)
 }
 
+fn valid_input_menus(value: &Value) -> bool {
+    let Some(menus) = value.as_object() else {
+        return false;
+    };
+    for (menu, entries) in menus {
+        let Some(entries) = entries.as_object() else {
+            return false;
+        };
+        if !matches!(menu.as_str(), "slash" | "plus") || entries.len() > 512 {
+            return false;
+        }
+        for (id, fields) in entries {
+            let Some(fields) = fields.as_object() else {
+                return false;
+            };
+            if id.is_empty() || id.len() > 120 {
+                return false;
+            }
+            if !fields
+                .iter()
+                .all(|(key, field)| valid_input_menu_field(key, field))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn valid_input_menu_field(key: &str, field: &Value) -> bool {
+    match key {
+        "zh" | "en" => field.as_str().is_some_and(|s| s.chars().count() <= 80),
+        "icon" => field.as_str().is_some_and(|s| s.len() <= 48),
+        "svg" => field.as_str().is_some_and(|s| s.len() <= 32768),
+        "priority" => field
+            .as_i64()
+            .is_some_and(|n| (-100000..=100000).contains(&n)),
+        "hidden" => field.is_boolean(),
+        "aliases" => field.as_array().is_some_and(|aliases| {
+            aliases.len() <= 32
+                && aliases
+                    .iter()
+                    .all(|alias| alias.as_str().is_some_and(|s| s.chars().count() <= 48))
+        }),
+        _ => false,
+    }
+}
+
 fn set_preferences(root: &Path, patch: &Value) -> Result<Value, String> {
     let mut cfg = config(root)?;
     let patch = patch.as_object().ok_or("Invalid preferences")?;
@@ -149,6 +197,7 @@ fn set_preferences(root: &Path, patch: &Value) -> Result<Value, String> {
                         .values()
                         .all(|value| value.as_str().is_some_and(|text| text.len() <= 80))
                 }) => {}
+            "inputMenus" if valid_input_menus(value) => {}
             "generativeUI"
                 if value.is_object()
                     && value["enabled"].is_boolean()
@@ -280,6 +329,11 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
                 text(&request, "id")?,
                 text(&request, "format")?,
                 profile,
+                |stage| {
+                    if let Some(id) = request["operationId"].as_str() {
+                        let _ = app.emit("community-progress", json!({"id":id,"stage":stage}));
+                    }
+                },
             )
         }
         "browse.status" | "browse.pair" => {

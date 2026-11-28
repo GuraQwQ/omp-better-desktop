@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ChevronRight, Pencil, RotateCcw, X } from 'lucide-react';
@@ -32,7 +32,7 @@ const RichMessage = lazy(() => import('./RichMessage'));
 type GenUIContext = { configuration: GenUIConfiguration; sessionId?: string; sessionKey?: string; cwd: string; language: 'zh' | 'en'; onSend: (text: string) => Promise<void>; reviewMessageIds?: string[]; getReviewSession?: () => Promise<string> };
 
 type Activity = { kind: 'compaction' | 'retry'; since: number; attempt?: number; maxAttempts?: number };
-type Row = TranscriptItem | { kind: 'working'; id: string };
+type Row = TranscriptItem | { kind: 'working'; id: string } | { kind: 'plan'; id: string };
 const SHOW_ELAPSED_MS = 5_000;
 const SLOW_HINT_MS = 30_000;
 const FOLLOW_DISTANCE = 220;
@@ -89,12 +89,12 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
       if (block.type === 'image') return block.data ? <ZoomableImage className="message-image" key={i} src={`data:${block.mimeType};base64,${block.data}`} alt={t.addImage} /> : null;
       return block.text ? renderText(block.text, i) : null;
     })}</div>
-    {(message.errorMessage || stopped) && <p className="message-error" role="status">{message.errorMessage || (message.stopReason === 'aborted' ? t.stopped : t.error)}</p>}
+    {(message.errorMessage || stopped) && message.errorMessage !== '__omp.silent_abort__' && <p className="message-error" role="status">{message.errorMessage || (message.stopReason === 'aborted' ? t.stopped : t.error)}</p>}
     {((!activityOnly && (text.trim() || (edit && message.entryId) || retry)) || !!sideQuestionThreads?.length) && <div className="message-actions">{turn ? <span className="turn-label">{t.turnNumber.replace('{n}', String(turn))}</span> : null}{text.trim() && <CopyButton className="copy-message" label={t.copy} doneLabel={t.copied} source={() => text} />}{text.trim() && onReference && <button type="button" className="quiet-button" title={t.quoteMessage} onClick={() => onReference(message)}>{t.quote}</button>}{edit && message.entryId && <button className="icon-button" title={t.editMessage} aria-label={t.editMessage} disabled={disabled} onClick={() => edit(message)}><Pencil size={13} /></button>}{retry && <button className="quiet-button" title={t.retryTurn} disabled={disabled} onClick={retry}><RotateCcw size={13} />{t.retryTurn}</button>}<SideQuestionMarkers threads={sideQuestionThreads} onOpen={onSideQuestionThread} /></div>}
   </article>;
 });
 
-export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true, showDebugMessages = false, messages: source, t, busy, activity, runStartedAt, loadEarlier, loadLater, loadingEarlier = false, onEdit, onRetry, actionsDisabled = false, genui, targetMessageId, onSelection, referenceSource = {}, onReference, sideQuestionThreads, onSideQuestionThread }: { restoreKey: string; pinNonce?: number; showTurns?: boolean; showDebugMessages?: boolean; messages: Message[]; t: CopyText; busy: boolean; activity?: Activity; runStartedAt?: number; loadEarlier?: () => void; loadLater?: () => void; loadingEarlier?: boolean; onEdit?: (message: Message) => void; onRetry?: () => void; actionsDisabled?: boolean; genui?: GenUIContext; targetMessageId?: string; onSelection?: (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => void; referenceSource?: ReferenceSource; onReference?: (references: ConversationReference[]) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
+export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true, showDebugMessages = false, messages: source, t, busy, activity, runStartedAt, loadEarlier, loadLater, loadingEarlier = false, onEdit, onRetry, actionsDisabled = false, genui, targetMessageId, onSelection, referenceSource = {}, onReference, sideQuestionThreads, onSideQuestionThread, planCard }: { planCard?: { anchor?: string; element: ReactNode }; restoreKey: string; pinNonce?: number; showTurns?: boolean; showDebugMessages?: boolean; messages: Message[]; t: CopyText; busy: boolean; activity?: Activity; runStartedAt?: number; loadEarlier?: () => void; loadLater?: () => void; loadingEarlier?: boolean; onEdit?: (message: Message) => void; onRetry?: () => void; actionsDisabled?: boolean; genui?: GenUIContext; targetMessageId?: string; onSelection?: (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => void; referenceSource?: ReferenceSource; onReference?: (references: ConversationReference[]) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
   const [selection, setSelection] = useState<{ text: string; x: number; y: number; context: SelectionContext; sideSource?: SelectionContext['source'] } | null>(null);
   const [selectedEntries, setSelectedEntries] = useState(new Map<string, string>());
   const selectionToolbar = useRef<HTMLDivElement>(null);
@@ -103,7 +103,15 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
   const items = useMemo(() => projectTranscript(source, showDebugMessages, busy), [source, showDebugMessages, busy]);
   const working = busy || !!activity;
   // 等待指示作为虚拟列表的最后一行，贴底时它出现和消失都由列表统一跟随。
-  const rows = useMemo<Row[]>(() => working ? [...items, { kind: 'working', id: 'working' }] : items, [items, working]);
+  const rows = useMemo<Row[]>(() => {
+    const rows: Row[] = [...items];
+    if (planCard) {
+      const anchor = planCard.anchor ? items.findIndex(item => item.kind === 'tools' ? item.messages.some(message => message.id === planCard.anchor) : item.message.id === planCard.anchor) : -1;
+      rows.splice(anchor < 0 ? rows.length : anchor + 1, 0, { kind: 'plan', id: 'plan-card' });
+    }
+    if (working) rows.push({ kind: 'working', id: 'working' });
+    return rows;
+  }, [items, working, planCard]);
   const retryId = source[retryMessageIndex(source)]?.id;
   const liveId = busy ? source.at(-1)?.id : undefined;
   // 轮次号：每条用户消息开启新的一轮，其后的回复属于同一轮；更早的历史还没加载时序号不可靠，所以那时不显示。
@@ -268,7 +276,7 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
             const next = rows[item.index + 1];
             const followedByActivity = next?.kind === 'tools' || next?.kind === 'message' && next.message.role === 'assistant' && Array.isArray(next.message.content) && ['thinking', 'toolCall'].includes(next.message.content[0]?.type);
             const rowClass = [row.kind === 'message' && row.message.id === targetMessageId ? 'message-search-target' : '', row.kind === 'message' && row.message.role === 'assistant' && followedByActivity ? 'transcript-before-activity' : ''].filter(Boolean).join(' ');
-            return <div key={item.key} data-index={item.index} className={rowClass || undefined} ref={virtualizer.measureElement} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)` }}>{row.kind === 'tools' ? <ToolSteps messages={row.messages} t={t} active={busy} onReference={onReference ? referenceTool : undefined} canReferenceCall={message => toolCalls.has(message.id) || message.args !== undefined} sideQuestionThreads={questionMap} onSideQuestionThread={onSideQuestionThread} /> : row.kind === 'working' ? <Working key={activity?.kind ?? 'run'} t={t} activity={activity} runStartedAt={runStartedAt} /> : <MessageView message={row.message} t={t} disabled={busy || actionsDisabled} active={busy} live={row.message.id === liveId} turn={showTurns && !loadEarlier ? turns.get(row.message.id) : undefined} edit={row.message.role === 'user' ? onEdit : undefined} retry={row.message.id === retryId ? onRetry : undefined} genui={genui} repairs={repairs} onReference={onReference ? referenceMessage : undefined} sideQuestionThreads={questionMap.get(row.message.id)} onSideQuestionThread={onSideQuestionThread} />}</div>;
+            return <div key={item.key} data-index={item.index} className={rowClass || undefined} ref={virtualizer.measureElement} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)` }}>{row.kind === 'tools' ? <ToolSteps messages={row.messages} t={t} active={busy} onReference={onReference ? referenceTool : undefined} canReferenceCall={message => toolCalls.has(message.id) || message.args !== undefined} sideQuestionThreads={questionMap} onSideQuestionThread={onSideQuestionThread} /> : row.kind === 'plan' ? planCard?.element : row.kind === 'working' ? <Working key={activity?.kind ?? 'run'} t={t} activity={activity} runStartedAt={runStartedAt} /> : <MessageView message={row.message} t={t} disabled={busy || actionsDisabled} active={busy} live={row.message.id === liveId} turn={showTurns && !loadEarlier ? turns.get(row.message.id) : undefined} edit={row.message.role === 'user' ? onEdit : undefined} retry={row.message.id === retryId ? onRetry : undefined} genui={genui} repairs={repairs} onReference={onReference ? referenceMessage : undefined} sideQuestionThreads={questionMap.get(row.message.id)} onSideQuestionThread={onSideQuestionThread} />}</div>;
           })}
         </div>
         {loadLater && <button className="quiet-button history-more" disabled={loadingEarlier} onClick={loadLater}>{loadingEarlier ? t.loading : t.loadLater}</button>}

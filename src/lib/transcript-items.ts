@@ -11,6 +11,7 @@ export const isToolMessage = (message: Message): boolean => message.role === 'to
 export const isStoppedMessage = (message: Message): boolean => message.role === 'assistant' && ['aborted', 'error'].includes(message.stopReason);
 const noticeRoles = new Set(['custom', 'hookMessage', 'developer', 'system', 'branchSummary', 'compactionSummary', 'fileMention']);
 export function isSessionNotice(message: Message): boolean {
+  if (message.role === 'assistant' && message.errorMessage === '__omp.silent_abort__') return true;
   if (noticeRoles.has(message.role)) return true;
   if (message.role !== 'user') return false;
   if (message.synthetic === true && !message.parentIrc) return true;

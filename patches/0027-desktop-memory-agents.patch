@@ -1,0 +1,261 @@
+diff --git a/packages/coding-agent/src/modes/rpc/desktop-management.ts b/packages/coding-agent/src/modes/rpc/desktop-management.ts
+--- a/packages/coding-agent/src/modes/rpc/desktop-management.ts
++++ b/packages/coding-agent/src/modes/rpc/desktop-management.ts
+@@ -8,12 +8,14 @@
+ import { parseConfiguredThinkingLevel } from "../../thinking/levels";
+ import {
+ 	getAgentDir,
++	parseFrontmatter,
+ 	getMCPConfigPath,
+ 	getSSHConfigPath,
+ 	getPluginsLockfile,
+ 	isEnoent,
+ 	isRecord,
+ } from "@oh-my-pi/pi-utils";
++import { stringifyYamlConfig } from "@oh-my-pi/pi-utils/yaml-config";
+ import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
+ import { MANAGED_SKILLS_PROVIDER_ID } from "../../autolearn/managed-skills";
+ import { loadCapability, reset as resetCapabilities } from "../../capability";
+@@ -74,6 +76,9 @@
+ import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
+ import { readSSHConfigFile, validateHostName, writeSSHConfigFile } from "../../ssh/config-writer";
+ import { ensureConnection, getHostInfoForHost, invalidateHostMetadata } from "../../ssh/connection-manager";
++import { runMemoryOperation } from "../../slash-commands/builtin-lifecycle";
++import { parseAgent } from "../../task/agents";
++import { writeFileAtomically } from "../../utils/atomic-file";
+ import { discoverAgents } from "../../task/discovery";
+ import { ManageSkillTool } from "../../tools/manage-skill";
+ import { expandTilde } from "../../tools/path-utils";
+@@ -771,26 +776,100 @@
+ 	return { message: "插件市场已更新" };
+ }
+ 
++
++const agentDefinitionKeys = [
++	"name", "description", "model", "thinkingLevel", "tools", "spawns", "autoloadSkills",
++	"blocking", "structured", "readSummarize", "prewalk", "advisor", "output",
++] as const;
++
++function agentRevision(content: string): string {
++	return String(Bun.hash(content));
++}
++
++async function editableAgentFile(file: string | undefined, roots: string[]): Promise<string | undefined> {
++	if (!file || !roots.includes(path.dirname(file)) || !file.endsWith(".md")) return undefined;
++	return (await fs.lstat(file).catch(() => undefined))?.isFile() ? file : undefined;
++}
++
+ async function manageAgents(session: AgentSession, action: string, args: Record<string, unknown>): Promise<object> {
+ 	const result = await discoverAgents(session.sessionManager.getCwd(), undefined, session.effectiveExtensionRoots);
++	const userRoot = path.join(session.settings.getAgentDir(), "agents");
++	const projectRoot = result.projectAgentsDir ?? path.join(session.sessionManager.getCwd(), ".omp", "agents");
++	const roots = [userRoot, projectRoot];
+ 	const disabled = type("string[]").assert(configured(session, "task.disabledAgents"));
+ 	const models = configured(session, "task.agentModelOverrides");
+ 	const prewalk = configured(session, "task.agentPrewalk");
+ 	if (action === "list")
+ 		return {
+-			items: result.agents.map(item => ({
++			items: await Promise.all(result.agents.map(async item => ({
+ 				...item,
+ 				id: item.name,
+ 				model: item.model?.join(", "),
++				editable: !!await editableAgentFile(item.filePath, roots),
+ 				source: item.filePath ?? item.source,
+ 				scope: item.source,
+ 				enabled: !disabled.includes(item.name),
+ 				modelOverride: isRecord(models) ? models[item.name] : undefined,
+ 				prewalkOverride: isRecord(prewalk) ? prewalk[item.name] : "default",
+-			})),
++			}))),
+ 		};
++	if (action === "save_definition") {
++		const definition = args.definition;
++		if (!isRecord(definition)) throw new Error("Missing agent definition");
++		if ((Array.isArray(definition.spawns) && !definition.spawns.some(value => typeof value === "string" && value.trim())) || (typeof definition.spawns === "string" && !definition.spawns.split(",").some(value => value.trim()))) throw new Error("Choose at least one child agent.");
++		const name = text(definition, "name").trim();
++		const description = text(definition, "description").trim();
++		const systemPrompt = text(definition, "systemPrompt", true);
++		const id = typeof args.id === "string" ? args.id : undefined;
++		const previous = id ? result.agents.find(item => item.name === id) : undefined;
++		let file: string;
++		if (id) {
++			const existing = await editableAgentFile(previous?.filePath, roots);
++			if (!existing || name !== id) throw new Error("Agent definition cannot be edited");
++			file = existing;
++		} else {
++			if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name) ||
++				/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(name)) throw new Error("Invalid agent name");
++			const scope = text(args, "scope");
++			if (scope !== "project" && scope !== "user") throw new Error("Invalid agent scope");
++			if (result.agents.some(item => item.name.toLowerCase() === name.toLowerCase())) throw new Error("Agent name already exists");
++			const dir = scope === "project" ? projectRoot : userRoot;
++			await fs.mkdir(dir, { recursive: true });
++			file = path.join(dir, `${name}.md`);
++		}
++		await withFileLock(file, async () => {
++			let fields: Record<string, unknown> = {};
++			if (id) {
++				if (!await editableAgentFile(file, roots)) throw new Error("Agent definition moved");
++				const current = await fs.readFile(file, "utf8");
++				if (args.revision !== agentRevision(current)) throw new Error("Agent definition changed on disk");
++				fields = { ...parseFrontmatter(current, { location: file, level: "fatal" }).frontmatter };
++			} else if (await fs.lstat(file).catch(error => { if (!isEnoent(error)) throw error; })) {
++				throw new Error("Agent file already exists");
++			}
++			delete fields.thinking;
++			for (const key of agentDefinitionKeys) {
++				const value = definition[key];
++				if (value === undefined) delete fields[key];
++				else fields[key] = value;
++			}
++			fields.name = name;
++			fields.description = description;
++			const source = `---\n${stringifyYamlConfig(fields).trimEnd()}\n---\n${systemPrompt}\n`;
++			parseAgent(file, source, previous?.source ?? (file.startsWith(projectRoot + path.sep) ? "project" : "user"));
++			await writeFileAtomically(file, source);
++		});
++		return { message: "Agent 配置已保存；后续任务将使用新配置" };
++	}
+ 	const id = text(args, "id");
+-	if (!result.agents.some(item => item.name === id)) throw new Error("找不到 Agent 定义");
++	const item = result.agents.find(item => item.name === id);
++	if (!item) throw new Error("找不到 Agent 定义");
++	if (action === "detail") {
++		const file = await editableAgentFile(item.filePath, roots);
++		if (!file) return { item: { ...item, id, editable: false } };
++		const content = await fs.readFile(file, "utf8");
++		return { item: { ...parseAgent(file, content, item.source), id, editable: true, revision: agentRevision(content) } };
++	}
+ 	if (action === "enable" || action === "disable") {
+ 		await setSetting(
+ 			session,
+@@ -937,8 +1015,13 @@
+ 	} else if (kind === "templates") {
+ 		items = session.promptTemplates.map(item => ({ ...item, id: item.name }));
+ 	} else if (kind === "memory") {
++		if (action === "memory_operation") {
++			const output = await runMemoryOperation(session, text(args, "operation"));
++			if (output === undefined) throw new Error("Unknown memory operation");
++			return { output };
++		}
+ 		const backend = await resolveMemoryBackend(session.settings);
+-		const context = { agentDir: getAgentDir(), cwd, session };
++		const context = { agentDir: session.settings.getAgentDir(), cwd, session };
+ 		const status = await backend.status?.(context);
+ 		items = [
+ 			{
+@@ -955,7 +1038,11 @@
+ 			for (const filename of ["MEMORY.md", "memory_summary.md", "learned.md"]) {
+ 				const file = path.join(root, filename);
+ 				try {
+-					items.push({ id: filename, name: filename, source: file, content: await Bun.file(file).text() });
++					if (action === "detail" && args.id === filename) {
++						items.push({ id: filename, name: filename, source: file, content: await Bun.file(file).text() });
++					} else if (await Bun.file(file).exists()) {
++						items.push({ id: filename, name: filename, source: file });
++					}
+ 				} catch (error) {
+ 					if (!isEnoent(error)) throw error;
+ 				}
+diff --git a/packages/coding-agent/src/slash-commands/builtin-lifecycle.ts b/packages/coding-agent/src/slash-commands/builtin-lifecycle.ts
+--- a/packages/coding-agent/src/slash-commands/builtin-lifecycle.ts
++++ b/packages/coding-agent/src/slash-commands/builtin-lifecycle.ts
+@@ -1,3 +1,4 @@
++import type { AgentSession } from "../session/agent-session";
+ import { clearSubmittedText, refuseImages, restoreDetachedDraft, runWithDetachedDraft } from "./helpers/draft";
+ import * as fs from "node:fs/promises";
+ import * as path from "node:path";
+@@ -37,6 +38,37 @@
+ 		: parseCompactArgs(command.args);
+ }
+ 
++export async function runMemoryOperation(
++	session: AgentSession,
++	operation: string,
++): Promise<string | undefined> {
++	const settings = session.settings;
++	const agentDir = settings.getAgentDir();
++	const cwd = session.sessionManager.getCwd();
++	const backend = await resolveMemoryBackend(settings);
++	switch (operation) {
++		case "view":
++			return (await backend.buildDeveloperInstructions(agentDir, cwd, settings, session)) || "Memory payload is empty.";
++		case "stats":
++		case "diagnose": {
++			const hook = operation === "stats" ? backend.stats : backend.diagnose;
++			return (await hook?.(agentDir, cwd, session)) ?? memoryStatsUnavailableMessage(backend.id, operation);
++		}
++		case "queue":
++			return (await backend.queuePreview?.({ agentDir, cwd, session })) ?? `Memory queue is not available for the ${backend.id} backend.`;
++		case "sync":
++		case "enqueue":
++		case "rebuild":
++			await backend.enqueue(agentDir, cwd, session);
++			return operation === "sync" ? "Memory consolidation ran." : "Memory consolidation enqueued.";
++		case "clear":
++		case "reset":
++			await backend.clear(agentDir, cwd, session);
++			await session.refreshBaseSystemPrompt();
++			return "Memory cleared.";
++	}
++}
++
+ async function handleCompact(command: ParsedSlashCommand, runtime: SlashCommandRuntime): Promise<SlashCommandResult> {
+ 	const parsed = parseCompactionCommand(command);
+ 	if ("error" in parsed) return usage(parsed.error, runtime);
+@@ -549,52 +581,9 @@
+ 		allowArgs: true,
+ 		handle: async (command, runtime) => {
+ 			const verb = (command.args.trim().split(/\s+/)[0] ?? "").toLowerCase() || "view";
+-			const backend = await resolveMemoryBackend(runtime.settings);
++			const output = await runMemoryOperation(runtime.session, verb);
++			if (output !== undefined) { await runtime.output(output); return commandConsumed(); }
+ 			switch (verb) {
+-				case "view": {
+-					const payload = await backend.buildDeveloperInstructions(
+-						runtime.settings.getAgentDir(),
+-						runtime.cwd,
+-						runtime.settings,
+-						runtime.session,
+-					);
+-					await runtime.output(payload || "Memory payload is empty.");
+-					return commandConsumed();
+-				}
+-				case "clear":
+-				case "reset": {
+-					await backend.clear(runtime.settings.getAgentDir(), runtime.cwd, runtime.session);
+-					await runtime.session.refreshBaseSystemPrompt();
+-					await runtime.output("Memory cleared.");
+-					return commandConsumed();
+-				}
+-				case "enqueue":
+-				case "rebuild": {
+-					await backend.enqueue(runtime.settings.getAgentDir(), runtime.cwd, runtime.session);
+-					await runtime.output("Memory consolidation enqueued.");
+-					return commandConsumed();
+-				}
+-				case "queue": {
+-					const payload = await backend.queuePreview?.({
+-						agentDir: runtime.settings.getAgentDir(),
+-						cwd: runtime.cwd,
+-						session: runtime.session,
+-					});
+-					await runtime.output(payload ?? `Memory queue is not available for the ${backend.id} backend.`);
+-					return commandConsumed();
+-				}
+-				case "sync": {
+-					await backend.enqueue(runtime.settings.getAgentDir(), runtime.cwd, runtime.session);
+-					await runtime.output("Memory consolidation ran.");
+-					return commandConsumed();
+-				}
+-				case "stats":
+-				case "diagnose": {
+-					const hook = verb === "stats" ? backend.stats : backend.diagnose;
+-					const payload = await hook?.(runtime.settings.getAgentDir(), runtime.cwd, runtime.session);
+-					await runtime.output(payload ?? memoryStatsUnavailableMessage(backend.id, verb));
+-					return commandConsumed();
+-				}
+ 				case "mm":
+ 					return usage(
+ 						"Mental-model maintenance via /memory mm is unsupported in ACP mode; use the hindsight HTTP API directly.",

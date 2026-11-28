@@ -1,0 +1,562 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -11,6 +11,7 @@
+  * - Prompt completion: one `prompt_result` per accepted prompt, correlated by the command `id`
+  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
+  */
++import { DesktopCommandControls } from "./desktop-command-controls";
+ import { DesktopWorkflows } from "./desktop-workflows";
+ import * as fs from "node:fs";
+ import * as path from "node:path";
+@@ -1651,6 +1652,15 @@
+ 	const btw = new RpcBtwController(session, output);
+ 	// A continuation abandoned while waiting leaves nothing to end the activity stretch: re-check settlement.
+ 	const goalController = new RpcGoalController(session, () => void settleWatcher.check());
++	const desktopControls = new DesktopCommandControls(
++		session, goalController, options.mcpManager, () => output({ type: "desktop_plan_ready" }),
++		active => output({ type: "desktop_jobs_active", active }),
++	);
++	const desktopManagedCommands = process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1";
++	const unwatchDesktopJobs = desktopManagedCommands
++		? session.asyncJobManager?.onJobsChanged(() => desktopControls.publishJobsActive())
++		: undefined;
++	if (desktopManagedCommands) desktopControls.restorePlan();
+ 	const desktopWorkflows = new DesktopWorkflows(session, () => void settleWatcher.check());
+ 	// A scheduled or held goal turn will start a turn: every settle report treats it as busy,
+ 	// and any report of "not settled" for that reason is later closed by `session_settled`.
+@@ -1700,10 +1710,22 @@
+ 	let sessionChangesInProgress = 0;
+ 	const withSessionChange = async <T>(change: () => Promise<T>): Promise<T> => {
+ 		sessionChangesInProgress++;
++		const previousSession = session.sessionManager.getSessionId();
++		const vibe = desktopManagedCommands ? session.getVibeModeState() : undefined;
++		const vibeEnabled = vibe?.enabled === true;
++		if (vibeEnabled) vibe.enabled = false;
+ 		try {
+-			await desktopWorkflows.changeSession();
+ 			return await change();
+ 		} finally {
++			if (session.sessionManager.getSessionId() !== previousSession) {
++				if (desktopManagedCommands) {
++					desktopControls.reset();
++					desktopControls.restorePlan();
++				}
++				await desktopWorkflows.changeSession(true).catch(error => logger.warn("切换会话时清理工作流失败", { error: String(error) }));
++			} else if (vibeEnabled && session.getVibeModeState() === vibe) {
++				vibe.enabled = true;
++			}
+ 			sessionChangesInProgress--;
+ 		}
+ 	};
+@@ -2005,6 +2027,7 @@
+ 	// Output all agent events as JSON; prompt results follow the frame that settled them.
+ 	session.subscribe(event => {
+ 		sessionEvents.forward(event);
++		if (desktopManagedCommands) desktopControls.observe(event);
+ 		// Before the prompt-result and settle reports: a goal continuation decided at this
+ 		// agent_end is scheduled (and reported as pending) before either reads settlement.
+ 		goalController.observe(event);
+@@ -2043,6 +2066,8 @@
+ 			// Close the realtime call (microphone, socket) before the session it delegates into.
+ 			dictationBridge.dispose();
+ 			await liveBridge.stop();
++			unwatchDesktopJobs?.();
++			if (desktopManagedCommands) desktopControls.reset();
+ 			await desktopWorkflows.changeSession().catch(error => logger.error(String(error)));
+ 			await session.dispose();
+ 			// Releasing the session's leases starts private unit shutdown, but
+@@ -2111,6 +2136,16 @@
+ 			if (!isCurrent()) return "cancelled";
+ 			let text = command.message;
+ 			let images = command.images;
++			const desktopFields = desktopManagedCommands && command.type === "prompt"
++				? command as typeof command & { desktopForceTool?: unknown; desktopSessionId?: string }
++				: undefined;
++			if (desktopFields?.desktopSessionId !== undefined && desktopFields.desktopSessionId !== session.sessionId) {
++				throw new Error("The conversation changed before the message was sent.");
++			}
++			const forcedTool = desktopFields?.desktopForceTool;
++			if (forcedTool !== undefined && (typeof forcedTool !== "string" || !text.trim() || text.trimStart().startsWith("/"))) {
++				throw new Error("Choose a tool and enter a conversation message.");
++			}
+ 			const runner = session.extensionRunner;
+ 			if (runner?.hasHandlers("input")) {
+ 				const result = await runner.emitInput(text, images, "rpc");
+@@ -2129,7 +2164,7 @@
+ 				await session.followUp(text, images);
+ 				return "admitted";
+ 			}
+-			if (command.type === "prompt") {
++			if (command.type === "prompt" && forcedTool === undefined) {
+ 				if (!ticket) return "cancelled";
+ 				const skillResult = await dispatchRpcSkillPrompt({
+ 					ticket,
+@@ -2201,21 +2236,40 @@
+ 				}
+ 			}
+ 			if (!isCurrent() || !ticket) return "cancelled";
++			if (typeof forcedTool === "string") {
++				if (!text.trim() || text.trimStart().startsWith("/") || session.isBusyForSnapshot) {
++					throw new Error("Wait until the current turn finishes and enter a conversation message.");
++				}
++				session.setForcedToolChoice(forcedTool, true, true);
++			}
++			let admissionError: unknown;
++			let admitted = false;
+ 			await watchAndReportPromptResult({
+ 				ticket,
+-				startPrompt: onPromptAdmitted =>
+-					session.prompt(text, {
+-						images,
+-						...(command.type === "prompt" ? {
+-							streamingBehavior: command.streamingBehavior,
+-							desktopEditId: command.id?.startsWith("desktop-edit-") ? command.id : undefined,
+-						} : {}),
+-						onPromptAdmitted,
+-					}),
++				startPrompt: async onPromptAdmitted => {
++					try {
++						return await session.prompt(text, {
++							images,
++							...(command.type === "prompt" ? {
++								streamingBehavior: command.streamingBehavior,
++								desktopEditId: command.id?.startsWith("desktop-edit-") ? command.id : undefined,
++							} : {}),
++							onPromptAdmitted: () => { admitted = true; onPromptAdmitted(); },
++						});
++					} catch (error) {
++						admissionError = error;
++						throw error;
++					} finally {
++						if (typeof forcedTool === "string") session.toolChoiceQueue.removeByLabel("user-force");
++					}
++				},
+ 				results: promptResults,
+ 				onError: onPromptError(command.id, command.type),
+ 				extensionUserMessageTracker,
+ 			});
++			if (typeof forcedTool === "string" && !admitted) {
++				throw admissionError ?? new Error("The forced prompt was not admitted.");
++			}
+ 			return "admitted";
+ 		});
+ 	// Abort controllers for builtin commands whose work outlives the prompt
+@@ -2274,6 +2328,9 @@
+ 				const controller = new AbortController();
+ 				builtinCommandAborts.add(controller);
+ 				try {
++					if (command.resource === "command_controls" && desktopManagedCommands) {
++						return success(id, "desktop_manage", await desktopControls.handle(command.action, command.args ?? {}, controller.signal));
++					}
+ 					if (command.resource === "workflows" && process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1") {
+ 						return success(id, "desktop_manage", await desktopWorkflows.handle(command.action, command.args ?? {}, controller.signal));
+ 					}
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-goal.ts b/packages/coding-agent/src/modes/rpc/rpc-goal.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-goal.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-goal.ts
+@@ -202,6 +202,18 @@
+ 
+ 	#queueExit(exit: () => Promise<void>): void {
+ 		this.#exitTask = this.#exitTask.then(exit).catch(reportControllerError);
++	}
++
++	async adjustBudget(budget: number | undefined): Promise<RpcGoalResult> {
++		await this.settled();
++		const state = this.#session.getGoalModeState();
++		if (!state || state.goal.status === "complete" || state.goal.status === "dropped") {
++			throw new Error("No goal with an editable budget.");
++		}
++		await this.#session.goalRuntime.onBudgetMutated(budget);
++		this.#resetContinuation();
++		this.#scheduleContinuation();
++		return this.#state;
+ 	}
+ 
+ 	async handle(command: RpcGoalCommand): Promise<RpcGoalResult> {
+diff --git a/packages/coding-agent/src/modes/controllers/tan-command-controller.ts b/packages/coding-agent/src/modes/controllers/tan-command-controller.ts
+--- a/packages/coding-agent/src/modes/controllers/tan-command-controller.ts
++++ b/packages/coding-agent/src/modes/controllers/tan-command-controller.ts
+@@ -104,10 +104,12 @@
+ }
+ 
+ export class TanCommandController {
+-	constructor(private readonly ctx: InteractiveModeContext) {}
++	constructor(private readonly ctx: Pick<InteractiveModeContext,
++		"session" | "sessionManager" | "mcpManager" | "settings" | "showStatus" | "showError"
++	>) {}
+ 
+ 	/** Dispatch `work` to a background clone of this session; resolves `false` when nothing was dispatched. */
+-	async start(work: string, images?: ImageContent[]): Promise<boolean> {
++	async start(work: string, images?: ImageContent[], onDispatch?: (jobId: string) => void): Promise<boolean> {
+ 		const trimmedWork = work.trim();
+ 		if (!trimmedWork) {
+ 			this.ctx.showStatus("Usage: /tan <work>");
+@@ -429,12 +431,13 @@
+ 			{
+ 				customType: BACKGROUND_TAN_DISPATCH_MESSAGE_TYPE,
+ 				content,
+-				display: true,
++				display: onDispatch === undefined,
+ 				attribution: "agent",
+ 				details: { jobId, work: trimmedWork, sessionFile: cloneFile },
+ 			},
+ 			{ triggerTurn: false, deliverAs: "steer" },
+ 		);
++		onDispatch?.(jobId);
+ 		this.ctx.showStatus(`Dispatched background tan ${jobId}`);
+ 		return true;
+ 	}
+diff --git a/packages/coding-agent/src/modes/rpc/desktop-command-controls.ts b/packages/coding-agent/src/modes/rpc/desktop-command-controls.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/coding-agent/src/modes/rpc/desktop-command-controls.ts
+@@ -0,0 +1,306 @@
++import { agentPauseGate } from "@oh-my-pi/pi-agent-core";
++import { logger } from "@oh-my-pi/pi-utils";
++import { join, relative } from "node:path";
++import { mkdir } from "node:fs/promises";
++import { collectSystemInfo, formatSystemInfo } from "../../debug/system-info";
++import { reloadMentalModelsForSession } from "../../hindsight/backend";
++import { loadHindsightConfig } from "../../hindsight/config";
++import { ensureMentalModels, resolveSeedsForScope } from "../../hindsight/mental-models";
++import { listLocalFiles } from "../../internal-urls";
++import { sessionLocalProtocolOptions } from "../../internal-urls/context";
++import type { MCPManager } from "../../mcp/manager";
++import { autosaveApprovedPlan } from "../../plan-mode/plan-autosave";
++import { readPlanFile } from "../../plan-mode/plan-files";
++import { cfgPlanEnabled } from "../../plan-mode/settings";
++import { writeFileAtomically } from "../../utils/atomic-file";
++import { proposeDispatchDetails } from "../../tools/resolve";
++import type { AgentSession, AgentSessionEvent } from "../../session/agent-session";
++import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
++import { TanCommandController } from "../controllers/tan-command-controller";
++import { revalidateLocalEditorEntry, resolveLocalEditorTarget } from "../local-file-editor";
++import { assistantText, extractLastCodeBlock, extractLastCommand, extractLastLink } from "../view-model/overlays/copy-targets";
++import type { RpcGoalController } from "./rpc-goal";
++
++export class DesktopCommandControls {
++	#ownsPause = false;
++	#tangents = new Map<string, string>();
++	#ownsPlan = false;
++
++	constructor(
++		private readonly session: AgentSession,
++		private readonly goal: RpcGoalController,
++		private readonly mcpManager: MCPManager | undefined,
++		private readonly onPlanReady: () => void,
++		private readonly onJobsActive: (active: boolean) => void,
++	) {}
++
++	reset(): void {
++		if (this.#ownsPause) agentPauseGate.resume();
++		this.#ownsPause = false;
++		this.#tangents.clear();
++		this.onJobsActive(false);
++		if (this.#ownsPlan) {
++			this.session.setPlanProposalHandler(null);
++			this.session.setPlanModeState(undefined);
++			this.#ownsPlan = false;
++		}
++	}
++
++	restorePlan(): void {
++		const latest = this.session.sessionManager.getBranch().findLast(entry => entry.type === "mode_change");
++		if (latest?.mode !== "plan" || latest.data?.desktopPlan !== true) return;
++		const planPath = latest.data.planFilePath;
++		if (typeof planPath === "string") this.#beginPlan(planPath, true);
++	}
++
++	#beginPlan(planFilePath: string, reentry = false): void {
++		const session = this.session;
++		this.#ownsPlan = true;
++		session.setPlanModeState({ enabled: true, planFilePath, workflow: "parallel", reentry });
++		session.setPlanProposalHandler(async title => {
++			const result = await session.preparePlanForReview(title);
++			const plan = result.details;
++			if (plan) {
++				session.setPlanModeState({ enabled: true, planFilePath: plan.planFilePath, workflow: "parallel", reentry: true });
++				session.sessionManager.appendModeChange("plan", {
++					desktopPlan: true, planFilePath: plan.planFilePath, desktopPlanTitle: plan.title,
++				});
++				await session.sessionManager.flush();
++			}
++			return result;
++		});
++	}
++
++	observe(event: AgentSessionEvent): void {
++		if (!this.#ownsPlan || event.type !== "tool_execution_end" || !proposeDispatchDetails(event.toolName, event.result)) return;
++		const session = this.session;
++		const sessionId = session.sessionManager.getSessionId();
++		session.markPlanInternalAbortPending();
++		void session.abort({ goalReason: "internal" }).catch(error => {
++			logger.warn("结束已提交计划的轮次失败", { error: String(error) });
++		}).finally(() => {
++			session.clearPlanInternalAbortPending();
++			if (this.#ownsPlan && session.sessionManager.getSessionId() === sessionId) this.onPlanReady();
++		});
++	}
++
++	async #planState(): Promise<{ enabled: boolean; title?: string; text?: string; path?: string; revision?: string }> {
++		const session = this.session;
++		const state = session.getPlanModeState();
++		if (!state?.enabled) return { enabled: false };
++		const latest = session.sessionManager.getBranch().findLast(entry => entry.type === "mode_change");
++		const title = latest?.mode === "plan" ? latest.data?.desktopPlanTitle : undefined;
++		if (typeof title !== "string") return { enabled: true };
++		const text = await readPlanFile(state.planFilePath, {
++			localProtocolOptions: sessionLocalProtocolOptions(session.sessionManager),
++			cwd: session.sessionManager.getCwd(),
++		});
++		return { enabled: true, title, text: text ?? undefined, path: state.planFilePath, revision: text === null ? undefined : Bun.SHA256.hash(JSON.stringify([latest?.id, text]), "hex") };
++	}
++
++	async #plan(args: Record<string, unknown>) {
++		const session = this.session;
++		if (args.op === "status") return this.#planState();
++		if (session.isStreaming || session.isSessionTransitioning || session.hasAdmittedSubmission) {
++			throw new Error("Wait until the current turn finishes.");
++		}
++		if (args.op === "start") {
++			if (!session.getPlanModeState()?.enabled) {
++				if (!cfgPlanEnabled.get(session.settings)) throw new Error("Plan mode is disabled (plan.enabled).");
++				if (session.getVibeModeState()?.enabled) throw new Error("Exit Vibe before entering plan mode.");
++				if (session.getGoalModeState()?.enabled) throw new Error("Pause the goal before entering plan mode.");
++				this.#beginPlan("local://PLAN.md");
++				session.sessionManager.appendModeChange("plan", { desktopPlan: true, planFilePath: "local://PLAN.md" });
++			}
++			return this.#planState();
++		}
++		if (args.op === "approve" || args.op === "revise") {
++			const origin = session.sessionManager.getSessionId();
++			const state = session.getPlanModeState();
++			const check = () => {
++				if (session.sessionManager.getSessionId() !== origin || session.isSessionTransitioning || session.getPlanModeState() !== state) {
++					throw new Error("The conversation or plan changed. Reopen its review.");
++				}
++			};
++			const cwd = session.sessionManager.getCwd();
++			const directory = join(session.localRoot, ".approved-plans");
++			const plan = await this.#planState();
++			check();
++			if (!plan.path || !plan.text || plan.revision !== args.revision) {
++				throw new Error("The plan has changed. Reopen its review.");
++			}
++			if (args.op === "revise") return plan;
++			await mkdir(directory, { recursive: true });
++			const filename = `${plan.revision}.md`;
++			await writeFileAtomically(join(directory, filename), plan.text);
++			const approvedPath = `local://.approved-plans/${filename}`;
++			check();
++			session.setPlanProposalHandler(null);
++			session.setPlanModeState(undefined);
++			this.#ownsPlan = false;
++			session.setPlanReferencePath(approvedPath);
++			session.sessionManager.appendModeChange("none", { approvedPlanFilePath: approvedPath });
++			try {
++				await autosaveApprovedPlan({
++					settings: session.settings, cwd,
++					title: plan.title ?? "Plan", planContent: plan.text,
++				});
++			} catch (error) {
++				logger.warn("保存已批准的计划失败", { error: String(error) });
++				return { enabled: false, autosaveFailed: true };
++			}
++			return { enabled: false };
++		}
++		if (args.op === "exit") {
++			session.setPlanProposalHandler(null);
++			session.setPlanModeState(undefined);
++			this.#ownsPlan = false;
++			session.sessionManager.appendModeChange("none");
++			return { enabled: false };
++		}
++		throw new Error("Unknown plan action.");
++	}
++
++	async #mentalModels(args: Record<string, unknown>) {
++		const state = this.session.getHindsightSessionState();
++		if (!state || state.aliasOf) return { unavailable: "backend" };
++		if (!state.config.mentalModelsEnabled) return { unavailable: "disabled" };
++		const { bankId, client } = state;
++		const id = typeof args.id === "string" ? args.id : "";
++		switch (args.op) {
++			case "list":
++				return { bankId, items: (await client.listMentalModels(bankId, { detail: "metadata" })).items ?? [] };
++			case "show":
++				if (id) return { model: await client.getMentalModel(bankId, id, { detail: "content" }) };
++				break;
++			case "history":
++				if (id) return { history: await client.getMentalModelHistory(bankId, id) };
++				break;
++			case "refresh": {
++				const ids = id ? [id] : ((await client.listMentalModels(bankId, { detail: "content" })).items ?? [])
++					.filter(model => model.trigger?.refresh_after_consolidation === true).map(model => model.id);
++				const results = await Promise.allSettled(ids.map(model => client.refreshMentalModel(bankId, model)));
++				await reloadMentalModelsForSession(state.session);
++				return { count: results.filter(result => result.status === "fulfilled").length,
++					failed: results.flatMap((result, index) => result.status === "rejected" ? [ids[index]] : []) };
++			}
++			case "delete":
++				if (id) {
++					if (!(await client.deleteMentalModel(bankId, id))) throw new Error("Mental model not found.");
++					await reloadMentalModelsForSession(state.session);
++					return {};
++				}
++				break;
++			case "seed": {
++				const config = loadHindsightConfig(this.session.settings);
++				await ensureMentalModels(client, bankId, resolveSeedsForScope(state, config.scoping), config.debug);
++				await reloadMentalModelsForSession(state.session);
++				return {};
++			}
++			case "reload":
++				if (!(await reloadMentalModelsForSession(state.session))) throw new Error("Unable to reload mental models.");
++				return {};
++		}
++		throw new Error("Choose a mental model and an operation.");
++	}
++
++	publishJobsActive(): void {
++		this.onJobsActive((this.session.getAsyncJobTree({ recentLimit: 0 })?.running.length ?? 0) > 0);
++	}
++
++	async handle(action: string, args: Record<string, unknown>, signal: AbortSignal) {
++		const session = this.session;
++		switch (action) {
++			case "plan": return this.#plan(args);
++			case "debug": return { system: formatSystemInfo(await collectSystemInfo()) };
++			case "mental_models": return this.#mentalModels(args);
++			case "budget": {
++				const value = args.budget;
++				if (value !== null && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)) {
++					throw new Error("Budget must be a positive integer or off.");
++				}
++				return this.goal.adjustBudget(value ?? undefined);
++			}
++			case "pause":
++				if (args.op === "pause") this.#ownsPause = agentPauseGate.pause() || this.#ownsPause;
++				if (args.op === "resume" && this.#ownsPause) {
++					agentPauseGate.resume();
++					this.#ownsPause = false;
++				}
++				return { paused: agentPauseGate.paused, since: agentPauseGate.pausedAt };
++			case "tan": {
++				const work = typeof args.work === "string" ? args.work.trim() : "";
++				if (!work) throw new Error("Enter a background task.");
++				await session.sessionManager.ensureOnDisk();
++				signal.throwIfAborted();
++				const controller = new TanCommandController({
++					session, sessionManager: session.sessionManager, settings: session.settings, mcpManager: this.mcpManager,
++					showStatus: () => {}, showError: error => { throw new Error(error); },
++				});
++				this.onJobsActive(true);
++				try {
++					await controller.start(work, undefined, id => this.#tangents.set(id, work));
++					return {};
++				} finally {
++					this.publishJobsActive();
++				}
++			}
++			case "jobs": {
++				if (args.full === true) session.requestJobCaptions();
++				const tree = session.getAsyncJobTree();
++				const cancelable = new Set(session.getAsyncJobSnapshot({ recentLimit: 0 })?.running.map(job => job.id));
++				const describe = (job: NonNullable<typeof tree>["running"][number]) => ({
++					id: job.id, type: job.type, status: job.status, label: job.label, command: job.command,
++					intent: job.intent, caption: job.caption, agentId: job.agentId, cancelable: cancelable.has(job.id),
++					output: (args.full === true || this.#tangents.has(job.id)) ? session.inspectAsyncJob(job.id)?.output : undefined,
++				});
++				return { running: tree?.running.map(describe) ?? [], recent: tree?.recent.map(describe) ?? [],
++					tangents: [...this.#tangents].map(([id, work]) => ({ id, work })) };
++			}
++			case "job_cancel": {
++				const ids = session.getAsyncJobSnapshot({ recentLimit: 0 })?.running ?? [];
++				return { count: ids.filter(job => (args.id === "all" || args.id === job.id) && session.cancelAsyncJob(job.id)).length };
++			}
++			case "usage": {
++				const reset = typeof args.reset === "string" ? args.reset.trim() : undefined;
++				const reports: string[] = [];
++				await executeAcpBuiltinSlashCommand(reset === undefined ? "/usage" : ("/usage reset " + reset).trim(), {
++					session, sessionManager: session.sessionManager, settings: session.settings, signal,
++					refreshCommands: () => {}, reloadPlugins: async () => {},
++					cwd: session.sessionManager.getCwd(), output: text => { reports.push(text); },
++				});
++				return { text: reports.join("\n\n") };
++			}
++			case "tools": return { tools: session.getActiveToolNames().sort() };
++			case "force":
++				if (typeof args.tool !== "string") throw new Error("Choose a tool.");
++				if (session.isBusyForSnapshot) throw new Error("Wait until the current turn finishes.");
++				session.setForcedToolChoice(args.tool, true);
++				return {};
++			case "local": {
++				const options = sessionLocalProtocolOptions(session.sessionManager);
++				const files = typeof args.path === "string" && args.path.trim() ? undefined : await listLocalFiles(options);
++				if (files && typeof args.name !== "string") return { files: files.map(({ name, url }) => ({ name, url })) };
++				const entry = files?.find(file => file.name === args.name);
++				if (files && !entry) throw new Error("Local file not found.");
++				const file = entry ? await revalidateLocalEditorEntry(entry, options) : await resolveLocalEditorTarget(String(args.path), options);
++				return { file: { url: file.url, path: relative(session.localRoot, file.path), root: session.localRoot } };
++			}
++			case "copy": {
++				if (args.op === "local") {
++					await mkdir(session.localRoot, { recursive: true });
++					return { text: session.localRoot };
++				}
++				const messages = session.messages;
++				const text = args.op === "code" ? extractLastCodeBlock(messages)?.code :
++					args.op === "cmd" ? extractLastCommand(messages)?.code :
++					args.op === "link" ? extractLastLink(messages)?.href : undefined;
++				return { text, messages: args.op ? undefined : messages.slice(-100).flatMap(message => {
++					const text = assistantText(message);
++					return text ? [text] : [];
++				}) };
++			}
++		}
++		throw new Error("Unknown desktop command.");
++	}
++}
+diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
+--- a/packages/coding-agent/src/session/agent-session.ts
++++ b/packages/coding-agent/src/session/agent-session.ts
+@@ -3625,7 +3625,7 @@
+ 	 * the agent loop. Pushes a two-step sequence [forced, "none"] so the model
+ 	 * calls exactly the forced tool once and then cannot call another.
+ 	 */
+-	setForcedToolChoice(toolName: string): void {
++	setForcedToolChoice(toolName: string, replacePending = false, onePrompt = false): void {
+ 		if (!this.getActiveToolNames().includes(toolName)) {
+ 			throw new Error(`Tool "${toolName}" is not currently active.`);
+ 		}
+@@ -3635,9 +3635,10 @@
+ 			throw new Error("Current model does not support forcing a specific tool.");
+ 		}
+ 
++		if (replacePending) this.#toolChoiceQueue.removeByLabel("user-force");
+ 		this.#toolChoiceQueue.pushSequence([forced, "none"], {
+ 			label: "user-force",
+-			onRejected: info => (info.reason === "unavailable" ? "drop_sequence" : "requeue"),
++			onRejected: info => (onePrompt || info.reason === "unavailable" ? "drop_sequence" : "requeue"),
+ 		});
+ 	}
+ 
+diff --git a/packages/coding-agent/src/session/tool-choice-queue.ts b/packages/coding-agent/src/session/tool-choice-queue.ts
+--- a/packages/coding-agent/src/session/tool-choice-queue.ts
++++ b/packages/coding-agent/src/session/tool-choice-queue.ts
+@@ -274,10 +274,10 @@
+ 
+ 	/** Remove all directives with the given label. Rejects in-flight if it matches. */
+ 	removeByLabel(label: string): void {
+-		if (this.#inFlight?.directive.label === label) {
+-			this.reject("removed");
+-		}
+-		this.#queue = this.#queue.filter(d => d.label !== label);
++		const matches = (directive: ToolChoiceDirective) =>
++			directive.label === label || directive.sequenceRoot?.label === label;
++		if (this.#inFlight && matches(this.#inFlight.directive)) this.reject("removed");
++		this.#queue = this.#queue.filter(directive => !matches(directive));
+ 	}
+ 
+ 	/** Empty the queue and reject any in-flight yield. */

@@ -15,3 +15,6 @@
 .context-runtime-info dt { color: var(--secondary); }
 .context-runtime-info dd { margin: 0; overflow-wrap: anywhere; text-align: right; }
 @media (max-width: 640px) { .context-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); } .context-dialog > header { padding: 14px; } .context-dialog-body { max-height: calc(100dvh - 110px); padding: 14px; } }
+
+.context-dialog-debug { padding: 8px 16px; border-bottom: 1px solid var(--line-soft); }
+.context-dialog-debug .context-prompt { max-height: 26vh; overflow: auto; }

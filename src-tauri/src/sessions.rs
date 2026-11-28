@@ -413,6 +413,19 @@ impl Sessions {
                 if side_question && event.is_object() {
                     event["desktopSideQuestion"] = json!(true);
                 }
+                if event["type"] == "desktop_jobs_active" {
+                    let mut leases = review_pending.lock().unwrap();
+                    if event["active"] == true {
+                        leases.insert("desktop-jobs".into());
+                    } else {
+                        leases.remove("desktop-jobs");
+                    }
+                    drop(leases);
+                    if event["active"] == false {
+                        app.state::<crate::Desktop>().sessions.release_idle(&app);
+                    }
+                    continue;
+                }
                 if let Some(review_id) = crate::genui::review_finish(&event) {
                     review_pending.lock().unwrap().remove(&review_id);
                     emit(&app, &id, event);

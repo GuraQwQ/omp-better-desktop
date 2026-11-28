@@ -31,11 +31,11 @@ const groupNames: Record<string, string> = {
   Timeouts: '超时', 'Tiny Model': '小型模型', Todos: '待办', Vision: '视觉',
 };
 
-export default function OmpSettings({ sessionId, language, initialQuery = '' }: { sessionId: string; language: Language; initialQuery?: string }) {
+export default function OmpSettings({ sessionId, language, initialQuery = '', memory = false, onSaved }: { sessionId: string; language: Language; initialQuery?: string; memory?: boolean; onSaved?: (setting: string) => void }) {
   const zh = language === 'zh';
   const [settings, setSettings] = useState<Json[]>([]);
   const [summaryModels, setSummaryModels] = useState<Json[]>([]);
-  const [category, setCategory] = useState('model');
+  const [category, setCategory] = useState(memory ? 'memory' : 'model');
   const [query, setQuery] = useState(initialQuery);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -56,13 +56,14 @@ export default function OmpSettings({ sessionId, language, initialQuery = '' }: 
   };
   useEffect(() => { void load(); return () => { revision.current++; }; }, [sessionId]);
   const values = Object.fromEntries(settings.map(setting => [setting.path, setting.value ?? setting.defaultValue]));
-  const visible = settingsSession.current === sessionId ? settings.filter(setting => (settingCategory(setting) === 'terminal') === (category === 'terminal') && (query.trim() ? settingMatches(setting, query, language) : settingCategory(setting) === category && settingApplicable(setting, values))) : [];
+  const scopedSettings = settings.filter(setting => setting.path !== 'memories.enabled' && memory === isMemorySetting(setting));
+  const visible = settingsSession.current === sessionId ? scopedSettings.filter(setting => (settingCategory(setting) === 'terminal') === (category === 'terminal') && (query.trim() ? settingMatches(setting, query, language) : (memory || settingCategory(setting) === category) && settingApplicable(setting, values))) : [];
   const groups = [...new Set(visible.map(setting => setting.ui?.group ?? ''))];
   return <div className="omp-settings">
-    <div className="settings-section-heading"><h2>{zh ? 'OMP 配置' : 'OMP settings'}</h2><button className="icon-button" title={zh ? '刷新' : 'Refresh'} disabled={loading} onClick={() => void load()}><RefreshCw size={15} /></button></div>
+    <div className="settings-section-heading"><h2>{memory ? (zh ? '记忆配置' : 'Memory settings') : (zh ? 'OMP 配置' : 'OMP settings')}</h2><button className="icon-button" title={zh ? '刷新' : 'Refresh'} disabled={loading} onClick={() => void load()}><RefreshCw size={15} /></button></div>
     <p className="settings-hint">{zh ? '更改保存到当前 OMP 配置的全局层。每项显示实际生效的来源；项目、启动参数或环境变量可覆盖全局值。' : 'Changes are saved globally in the active OMP profile. Each setting shows its effective source; project, launch and environment values can override global values.'}</p>
-    <input className="settings-search" type="search" aria-label={zh ? '搜索 OMP 配置' : 'Search OMP settings'} placeholder={zh ? '搜索设置名称或配置键' : 'Search names or setting keys'} value={query} onChange={event => setQuery(event.target.value)} />
-    <nav className="settings-tabs" aria-label={zh ? '配置分类' : 'Setting categories'}>{Object.entries(categories).filter(([id]) => settings.some(setting => settingCategory(setting) === id)).map(([id, names]) => <button key={id} aria-pressed={category === id && !query.trim()} onClick={() => { setCategory(id); setQuery(''); }}>{names[zh ? 0 : 1]}</button>)}</nav>
+    <input className="settings-search" type="search" aria-label={memory ? (zh ? '搜索记忆配置' : 'Search memory settings') : (zh ? '搜索 OMP 配置' : 'Search OMP settings')} placeholder={zh ? '搜索设置名称或配置键' : 'Search names or setting keys'} value={query} onChange={event => setQuery(event.target.value)} />
+    {!memory && <nav className="settings-tabs" aria-label={zh ? '配置分类' : 'Setting categories'}>{Object.entries(categories).filter(([id]) => scopedSettings.some(setting => settingCategory(setting) === id)).map(([id, names]) => <button key={id} aria-pressed={category === id && !query.trim()} onClick={() => { setCategory(id); setQuery(''); }}>{names[zh ? 0 : 1]}</button>)}</nav>}
     {category === 'terminal' && <p className="settings-hint">{zh ? '管理 OMP 命令行与终端界面的外观、输入和通知。' : 'Appearance, input and notifications for the OMP command line and terminal interface.'}</p>}
     {error && <p role="alert" className="settings-error">{error}</p>}
     {loading ? <p role="status">{zh ? '正在读取配置…' : 'Loading settings…'}</p> : !visible.length ? <p className="settings-hint">{zh ? '没有匹配的设置。' : 'No matching settings.'}</p> : groups.map(group => <section key={group} className="settings-field-group">{group && <h3>{zh ? groupNames[group] ?? group : group}</h3>}{visible.filter(setting => (setting.ui?.group ?? '') === group).map(setting => <SettingField key={`${sessionId}:${setting.path}`} setting={setting.path === 'compaction.summaryModel' ? { ...setting, ui: { ...setting.ui, options: [{ value: '', label: zh ? '原会话模型' : 'Current conversation model' }, ...summaryModels.map(model => ({ value: `${model.provider}/${model.id}`, label: `${model.name ?? model.id} / ${model.provider}` })), ...(setting.value && !summaryModels.some(model => `${model.provider}/${model.id}` === setting.value) ? [{ value: setting.value, label: setting.value }] : [])] } } : setting} language={language} save={async (value, reset) => {
@@ -71,8 +72,13 @@ export default function OmpSettings({ sessionId, language, initialQuery = '' }: 
       const result = await rpc(sessionId, 'desktop_settings', { operation: reset ? 'unset' : 'set', key: setting.path, ...(reset ? {} : { value }) });
       if (current !== revision.current || sessionId !== activeSession.current) throw new DOMException('Cancelled', 'AbortError');
       setSettings(result.settings);
+      onSaved?.(setting.path);
     }} />)}</section>)}
   </div>;
+}
+
+function isMemorySetting(setting: Json) {
+  return setting.path !== 'memories.enabled' && (setting.ui?.tab === 'memory' || /^(memory|memories|mnemopi|hindsight|sharpshooter|autolearn)\./.test(setting.path));
 }
 
 export function SettingField({ setting, language, save }: { setting: Json; language: Language; save: (value: unknown, reset?: boolean) => Promise<void> }) {

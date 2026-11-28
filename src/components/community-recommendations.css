@@ -9,3 +9,8 @@
 .community-entry p, .community-menu-feedback { color: var(--secondary); font-size: 12px; line-height: 1.65; margin: 4px 0 10px; overflow-wrap: anywhere; }
 .community-formats { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .community-feedback.is-error, .community-menu-feedback.is-error { color: var(--danger); }
+.community-recommendations progress, .community-menu progress { display: block; width: 100%; height: 6px; margin-top: 6px; accent-color: var(--accent); }
+@media (prefers-reduced-motion: reduce) {
+  .community-recommendations progress, .community-menu progress { appearance: none; background: var(--line-soft); border: 0; border-radius: 4px; }
+  .community-recommendations progress::-webkit-progress-bar, .community-menu progress::-webkit-progress-bar { background: var(--line-soft); }
+}

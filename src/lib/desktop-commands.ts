@@ -42,7 +42,7 @@ export interface DesktopCommands {
   'data.discover': Command<Empty, (FilePath & { sessionCount: number; profiles: string[]; kind: string; warning?: string | null })[]>;
   'data.import': Command<FilePath, ImportResult>;
   'data.takeover': Command<{ enabled: boolean }, { enabled: boolean; active: boolean; restartTerminal?: boolean }>;
-  'community.install': Command<Cwd & { sessionId?: string; id: 'ponytail' | 'grill-me' | 'codegraph' | 'browse'; format: 'skill' | 'plugin' | 'mcp' }, { paths?: string[]; source?: string; marketplace?: string; config?: Json; installed?: boolean; extensionError?: string }>;
+  'community.install': Command<Cwd & { sessionId?: string; operationId?: string; id: 'ponytail' | 'grill-me' | 'codegraph' | 'browse'; format: 'skill' | 'plugin' | 'mcp' }, { paths?: string[]; source?: string; marketplace?: string; config?: Json; installed?: boolean; extensionError?: string }>;
   'browse.status': Command<Cwd & { sessionId?: string }, { supported: boolean; installed: boolean; enabled: boolean; conflict: boolean; command: string | null; port: string; extensionPath: string | null; browser: { connected: boolean; pairingState: string | null; error?: string } | null }>;
   'browse.pair': Command<Cwd & { sessionId?: string }, { code: string }>;
   'launch.get': Command<Cwd, LaunchProfile>;

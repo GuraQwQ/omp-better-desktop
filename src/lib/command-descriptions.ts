@@ -67,10 +67,10 @@ const slash: Record<string, string> = {
   leave: '离开协作会话',
   browser: '切换浏览器工具的无界面或可见窗口模式',
   copy: '选择并复制会话中的文字或代码',
-  open: '在浏览器打开会话中的最近链接，或使用 /copy 选择链接',
+  open: '在内置或系统浏览器中打开会话中的最近链接',
   force: '强制下一回合使用指定工具',
   live: '启动由 Codex 支持的实时语音模式',
-  record: '开始或停止屏幕录制，录像可用 omp play 回放',
+  record: '选择窗口或屏幕进行录制，预览并保存录像',
   pause: '暂停主代理、子代理和顾问，直到恢复',
   'forget-approvals': '清除 Ask and remember 保存的文件和目录授权',
   quit: '退出应用',
@@ -78,7 +78,7 @@ const slash: Record<string, string> = {
   new: '开始新会话',
   fresh: '重置提供商流状态，保留本地会话记录',
   clear: '清空会话上下文并保留当前会话',
-  delete: '删除当前会话并开始新会话',
+  delete: '将当前会话移入回收站',
   compact: '手动压缩会话上下文',
   shake: '从上下文中移除工具结果、大段文本等高占用内容',
   handoff: '将会话整理为交接文档，并就地压缩上下文',
@@ -90,7 +90,7 @@ const slash: Record<string, string> = {
   omfg: '从反馈中生成 TTSR 规则，纠正反复出现的行为',
   cleanse: '通过加权并行子代理检查并修复项目诊断问题',
   retry: '重试上一次失败的代理回合',
-  debug: '打开调试工具选择器',
+  debug: '查看运行信息、工具定义与实际模型请求',
   memory: '检查并维护记忆',
   rename: '重命名当前会话，省略标题时自动生成',
   move: '将当前会话移动到其他目录',
@@ -253,10 +253,14 @@ export function describeCommand(entry: CatalogEntry, language: Language): string
   if (typeof localized === 'string' && localized) return localized;
   const description = entry.description ?? '';
   // 按来源描述翻译，避免同名第三方命令套用内置命令的含义。
-  if (dynamicSources.has(entry.source ?? '') || dynamicSources.has(entry.kind ?? '')) return language === 'zh' ? extensionDescriptions[description.trim()] ?? description : description;
+  if (dynamicSources.has(entry.source ?? '') || dynamicSources.has(entry.kind ?? '')) {
+    const key = description.trim();
+    return language === 'zh' && Object.hasOwn(extensionDescriptions, key) ? extensionDescriptions[key] : description;
+  }
   const name = entry.name.replace(/^\//, '');
   const kind = entry.kind ?? 'slash';
   if (language === 'en') return englishFallbacks[`${kind}:${name}`] && (!description || /[\u3400-\u9fff]/u.test(description)) ? englishFallbacks[`${kind}:${name}`] : description;
   if (kind === 'tool') return description || `调用 ${name} 工具`;
-  return ({ cli, slash, rpc } as Record<string, Record<string, string>>)[kind]?.[name] ?? description;
+  const dictionary = kind === 'cli' ? cli : kind === 'slash' ? slash : kind === 'rpc' ? rpc : undefined;
+  return dictionary && Object.hasOwn(dictionary, name) ? dictionary[name] : description;
 }
