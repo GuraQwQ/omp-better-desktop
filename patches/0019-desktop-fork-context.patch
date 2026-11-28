@@ -1,0 +1,86 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -57,6 +57,7 @@
+ import type { RestoredQueuedMessage } from "../../session/agent-session-types";
+ import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
+ import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
++import { SessionManager } from "../../session/session-manager";
+ import { probeSessionLeases } from "../../session/session-storage";
+ import { SKILL_PROMPT_MESSAGE_TYPE, USER_INTERRUPT_LABEL } from "../../session/messages";
+ import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
+@@ -2944,6 +2945,47 @@
+ 			// Side questions (/btw)
+ 			// =================================================================
+ 
++			case "desktop_fork_context": {
++				const manager = session.sessionManager;
++				const cwd = manager.getCwd();
++				const desktopSideDir = process.env.OMP_DESKTOP_SIDE_DIR;
++				if (!desktopSideDir) return error(id, "desktop_fork_context", "Desktop side sessions are unavailable.");
++				const destination = command.side ? desktopSideDir : SessionManager.getDefaultSessionDir(cwd);
++				const anchor = command.entryId ?? manager.getLeafId();
++				if (anchor && !manager.getEntry(anchor)) return error(id, "desktop_fork_context", "Source entry is no longer available.");
++				await manager.ensureOnDisk();
++				await manager.flush();
++				const source = manager.getSessionFile();
++				if (!source) return error(id, "desktop_fork_context", "Source session is not persisted.");
++				const fork = anchor
++					? await SessionManager.open(source, destination, undefined, { suppressBreadcrumb: true, throwIfMissing: true })
++					: SessionManager.create(cwd, destination);
++				try {
++					// 使用独立管理器保留原进程的活动分支与提供商会话。
++					if (anchor) fork.createBranchedSession(anchor, { copyArtifacts: true });
++					else await fork.ensureOnDisk();
++					if (command.turns?.length) {
++						const model = session.model;
++						if (!model) throw new Error("Choose a model before importing side-question history.");
++						for (const turn of command.turns) {
++							if (typeof turn.question !== "string" || typeof turn.answer !== "string") throw new Error("Invalid side-question history.");
++							fork.appendMessage({ role: "user", content: [{ type: "text", text: turn.question }, ...(turn.images ?? [])], attribution: "user", timestamp: Date.now() });
++							if (turn.answer) {
++								fork.appendMessage({
++									role: "assistant", api: model.api, provider: model.provider, model: model.id,
++									content: [{ type: "text", text: turn.answer }], stopReason: "stop", timestamp: Date.now(),
++									usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
++								});
++							}
++						}
++					}
++					await fork.flush();
++					return success(id, "desktop_fork_context", { sessionFile: fork.getSessionFile() });
++				} finally {
++					await fork.close();
++				}
++			}
++
+ 			case "btw": {
+ 				const record = await btw.ask(command.question, command.recordId, command.images);
+ 				return success(id, "btw", { record });
+diff --git a/packages/coding-agent/src/modes/rpc/wire/commands.ts b/packages/coding-agent/src/modes/rpc/wire/commands.ts
+--- a/packages/coding-agent/src/modes/rpc/wire/commands.ts
++++ b/packages/coding-agent/src/modes/rpc/wire/commands.ts
+@@ -439,6 +439,12 @@
+ 		params: { text: "string", cursor: "number.integer", suggestion: "string", accepted: "boolean" },
+ 	},
+ 	{
++		name: "desktop_fork_context",
++		doc: "Snapshot the current session path into a separate desktop conversation.",
++		params: { side: "boolean", "entryId?": "string", "turns?": "Record<string, unknown>[]" },
++		result: { "sessionFile?": "string" },
++	},
++	{
+ 		name: "btw",
+ 		doc: "Ask a side question, or a follow-up in topic `recordId`; returns the record once it is running.",
+ 		params: { question: "string", "recordId?": "string", "images?": IMAGES },
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-types.ts b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-types.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-types.ts
+@@ -69,6 +69,7 @@
+ 	| { id?: string; type: "desktop_manage"; resource: string; action: string; args?: Record<string, unknown> }
+ 	| { id?: string; type: "desktop_settings"; operation: "list" | "set" | "unset"; key?: string; entry?: string; value?: unknown }
+ 	| { id?: string; type: "desktop_commands" }
++	| { id?: string; type: "desktop_fork_context"; side: boolean; entryId?: string; turns?: { question: string; answer: string; images?: ImageContent[] }[] }
+ 	// Protocol
+ 	| { id?: string; type: "negotiate_protocol"; protocolVersion: number }
+ 

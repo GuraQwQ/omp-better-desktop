@@ -11,6 +11,7 @@ use portable_pty::{CommandBuilder, PtySize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     io::Read,
     path::{Path, PathBuf},
     process::Command,
@@ -48,6 +49,7 @@ pub struct Session {
     pub path: Arc<Mutex<Option<PathBuf>>>,
     settled: Arc<AtomicBool>,
     side_running: Arc<AtomicBool>,
+    side_tools: Option<String>,
     review_pending: Arc<Mutex<HashSet<String>>>,
     swarm: Arc<crate::swarm::Control>,
     capture_context: PathBuf,
@@ -157,6 +159,7 @@ impl Sessions {
                 active.as_deref() != Some(id.as_str())
                     && session.settled.load(Ordering::Acquire)
                     && !session.side_running.load(Ordering::Acquire)
+                    && session.side_tools.is_none()
                     && session.review_pending.lock().unwrap().is_empty()
                     && !session.swarm.busy()
                     && !session.questions.has_pending()
@@ -218,6 +221,35 @@ impl Sessions {
         cwd: &Path,
         path: Option<&Path>,
     ) -> Result<Value, String> {
+        self.open_inner(app, root, cwd, path, None)
+    }
+
+    pub fn open_side(
+        &self,
+        app: AppHandle,
+        root: &Path,
+        cwd: &Path,
+        path: &Path,
+        tools: &str,
+    ) -> Result<Value, String> {
+        let directory = fs::canonicalize(root.join("omp/desktop-side-questions"))
+            .map_err(|error| error.to_string())?;
+        let path = history::session_path(root, path)?;
+        if !path.starts_with(directory) || !matches!(tools, "none" | "read" | "all") {
+            return Err("旁问会话或工具权限无效。".into());
+        }
+        self.open_inner(app, root, cwd, Some(&path), Some(tools))
+    }
+
+    fn open_inner(
+        &self,
+        app: AppHandle,
+        root: &Path,
+        cwd: &Path,
+        path: Option<&Path>,
+        side_tools: Option<&str>,
+    ) -> Result<Value, String> {
+        let side_question = side_tools.is_some();
         let _opening = self.opening.lock().map_err(|e| e.to_string())?;
         let cwd = std::fs::canonicalize(cwd).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -237,27 +269,43 @@ impl Sessions {
                 .unwrap()
                 .iter()
                 .find_map(|(id, session)| {
-                    (session.path.lock().unwrap().as_ref() == Some(path))
-                        .then(|| (id.clone(), session.cwd.clone(), session.client.clone()))
+                    (session.path.lock().unwrap().as_ref() == Some(path)).then(|| {
+                        (
+                            id.clone(),
+                            session.cwd.clone(),
+                            session.client.clone(),
+                            session.side_tools.clone(),
+                        )
+                    })
                 });
-            if let Some((id, cwd, client)) = existing {
-                self.activate(app, Some(&id))?;
-                let state = client
-                    .call_raw(json!({"type":"get_state"}))
-                    .map_err(|e| e.to_string())?;
-                return Ok(json!({"id":id,"cwd":cwd,"path":path,"state":state}));
+            if let Some((id, cwd, client, previous_tools)) = existing {
+                if previous_tools.as_deref() == side_tools {
+                    if !side_question {
+                        self.activate(app, Some(&id))?;
+                    }
+                    let state = client
+                        .call_raw(json!({"type":"get_state"}))
+                        .map_err(|e| e.to_string())?;
+                    return Ok(json!({"id":id,"cwd":cwd,"path":path,"state":state}));
+                }
+                drop(client);
+                self.close(&id)?;
             }
         }
         let id = uuid::Uuid::new_v4().to_string();
         let capture_context = request_capture::context(root, &id);
         let mut process = command(root)?;
         let launch = crate::launch::resolve(root, &cwd)?;
-        let async_questions = launch.async_questions;
+        let async_questions = launch.async_questions && !side_question;
+        process.env(
+            "OMP_DESKTOP_SIDE_DIR",
+            root.join("omp/desktop-side-questions"),
+        );
         let swarm_extension = crate::swarm::install(root)?;
         process.env("OMP_DESKTOP_SWARM_DIR", root.join("swarm"));
         process.env(
             "OMP_DESKTOP_SWARM_ENABLED",
-            if crate::config(root)?["preferences"]["features"]["swarm"] == true {
+            if !side_question && crate::config(root)?["preferences"]["features"]["swarm"] == true {
                 "1"
             } else {
                 "0"
@@ -268,10 +316,21 @@ impl Sessions {
             .current_dir(&cwd)
             .args(["--mode", "rpc-ui"])
             .args(&launch.arguments);
-        process.arg("--extension").arg(swarm_extension);
-        process
-            .arg("--extension")
-            .arg(crate::genui::install_review(root)?);
+        let restricted_side = matches!(side_tools, Some("none" | "read"));
+        if restricted_side {
+            process.arg("--no-tools");
+            if side_tools == Some("read") {
+                process.arg("--tools=read,grep,glob,web_search");
+            } else {
+                process.arg("--tools=");
+            }
+        }
+        if !restricted_side && !launch.arguments.iter().any(|arg| arg == "--no-tools") {
+            process.arg("--extension").arg(swarm_extension);
+            process
+                .arg("--extension")
+                .arg(crate::genui::install_review(root)?);
+        }
         if async_questions {
             let overlay = crate::questions::install_overlay(root)?;
             process.arg(format!("--config={}", overlay.display()));
@@ -331,6 +390,7 @@ impl Sessions {
                 path: path_cell.clone(),
                 settled: settled.clone(),
                 side_running: side_running.clone(),
+                side_tools: side_tools.map(str::to_owned),
                 review_pending: review_pending.clone(),
                 swarm: swarm.clone(),
                 capture_context: capture_context.clone(),
@@ -343,11 +403,16 @@ impl Sessions {
         let browser_root = root.to_owned();
         let browser_client = Arc::downgrade(&client);
         drop(client);
-        self.activate(app.clone(), Some(&id))?;
+        if !side_question {
+            self.activate(app.clone(), Some(&id))?;
+        }
         thread::spawn(move || {
             // 单独消费事件，控制请求不会排在 UI 渲染之后。
             while let Ok(event) = receiver.recv() {
-                let event = event_value(event);
+                let mut event = event_value(event);
+                if side_question && event.is_object() {
+                    event["desktopSideQuestion"] = json!(true);
+                }
                 if let Some(review_id) = crate::genui::review_finish(&event) {
                     review_pending.lock().unwrap().remove(&review_id);
                     emit(&app, &id, event);
@@ -409,14 +474,20 @@ impl Sessions {
                 let finished = event["type"] == "session_settled"
                     || event["type"] == "prompt_result" && event["sessionSettled"] == true
                     || event["type"] == "btw_record" && !side_running.load(Ordering::Acquire);
-                if matches!(event["type"].as_str(), Some("session_settled" | "prompt_result"))
-                    && finished
+                if matches!(
+                    event["type"].as_str(),
+                    Some("session_settled" | "prompt_result")
+                ) && finished
                     && crate::config(&browser_root).is_ok_and(|cfg| {
                         let genui = &cfg["preferences"]["generativeUI"];
                         genui["enabled"] == true
-                            && (genui["features"]["autoReview"] == true || genui["features"]["autoRepair"] == true)
+                            && (genui["features"]["autoReview"] == true
+                                || genui["features"]["autoRepair"] == true)
                     })
-                    && review_pending.lock().unwrap().insert("generation-settled".into())
+                    && review_pending
+                        .lock()
+                        .unwrap()
+                        .insert("generation-settled".into())
                 {
                     // 让后台会话的桌面复查请求先收到结束帧并接管进程寿命。
                     let pending = review_pending.clone();
@@ -424,7 +495,10 @@ impl Sessions {
                     thread::spawn(move || {
                         thread::sleep(Duration::from_secs(3));
                         pending.lock().unwrap().remove("generation-settled");
-                        owner.state::<crate::Desktop>().sessions.release_idle(&owner);
+                        owner
+                            .state::<crate::Desktop>()
+                            .sessions
+                            .release_idle(&owner);
                     });
                 }
                 emit(&app, &id, event);
@@ -445,7 +519,7 @@ impl Sessions {
                 emit(
                     &app,
                     &id,
-                    json!({"type":"desktop_status","status":"disconnected","path":session.path.lock().unwrap().as_ref().filter(|path| path.is_file())}),
+                    json!({"type":"desktop_status","status":"disconnected","desktopSideQuestion":side_question,"path":session.path.lock().unwrap().as_ref().filter(|path| path.is_file())}),
                 );
                 thread::spawn(move || drop(session));
             }
@@ -582,7 +656,9 @@ impl Sessions {
             if is_prompt && value["agentInvoked"] == false {
                 settled.store(true, Ordering::Release);
             }
-            if let Some(path) = value["sessionFile"].as_str() {
+            if command_type != "desktop_fork_context"
+                && let Some(path) = value["sessionFile"].as_str()
+            {
                 *path_cell.lock().unwrap() = Some(path.into());
                 if let Err(error) =
                     request_capture::update_context(&capture_context, Some(Path::new(path)))

@@ -351,11 +351,20 @@ fn branch_entries(rows: &[Value]) -> Vec<usize> {
         .enumerate()
         .filter_map(|(index, row)| row["id"].as_str().map(|id| (id, index)))
         .collect();
-    let mut leaf = rows
-        .iter()
-        .rev()
-        .find(|r| r["parentId"].is_string() || r.get("parentId").is_some())
-        .and_then(|r| r["id"].as_str());
+    let mut entries = rows.iter().rev().filter(|row| row.get("parentId").is_some());
+    let mut leaf = entries.next().and_then(|row| match row.get("activeLeafId") {
+        Some(Value::Null) => None,
+        Some(Value::String(id)) if by_id.contains_key(id.as_str()) => Some(id.as_str()),
+        Some(Value::String(_)) => entries.find_map(|entry| {
+            let id = entry["id"].as_str()?;
+            match entry.get("activeLeafId") {
+                None => Some(id),
+                Some(leaf) if leaf.as_str() == Some(id) => Some(id),
+                _ => None,
+            }
+        }),
+        _ => row["id"].as_str(),
+    });
     let mut chain = Vec::new();
     let mut seen = HashSet::new();
     while let Some(id) = leaf {

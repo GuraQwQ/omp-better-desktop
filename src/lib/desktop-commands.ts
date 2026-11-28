@@ -75,6 +75,7 @@ export interface DesktopCommands {
   'session.stats': Command<FilePath, SessionStats>;
   'session.activate': Command<{ id: string | null }, null>;
   'session.open': Command<Cwd & { path?: string }, { id: string; cwd: string; path: string | null; state: Json }>;
+  'session.open_side': Command<Cwd & FilePath & { tools: 'none' | 'read' | 'all' }, { id: string; cwd: string; path: string; state: Json }>;
   'session.rpc': Command<Id & { command: Json }, Json>;
   'swarm.control': Command<Id & { action: 'status' | 'enable' | 'disable' | 'create' | 'add' | 'post' | 'stop' | 'resume'; args?: Json }, Json>;
   'session.ui': Command<Id & { response: Json }, null>;
@@ -135,11 +136,12 @@ export interface DesktopCommands {
   'command.catalog': Command<Empty, CatalogEntry[]>;
   'command.cli': Command<Cwd & { args: string[] }, { stdout: string; stderr: string; code: number | null }>;
   'system.open_url': Command<{ url: string }, { url: string }>;
+  'system.open_html': Command<FilePath, { url: string }>;
   'system.path_info': Command<FilePath, { isFile: boolean; isDirectory: boolean }>;
   'system.reveal_path': Command<FilePath, { isFile: boolean; isDirectory: boolean }>;
+  'genui.get': Command<Id, SavedGenUI | null>;
   'genui.review.get': Command<Id, GenUIReviewResult | null>;
   'genui.review.save': Command<Id & GenUIReviewResult, GenUIReviewResult>;
-  'genui.get': Command<Id, SavedGenUI | null>;
   'genui.save': Command<Id & { source: string; kind: GenUIKind; state: Record<string, unknown>; baseRevision: string | null; configurationKey: string }, SavedGenUI | null>;
   'genui.clear': Command<Empty, { cleared: number }>;
   'genui.call': Command<Cwd & { capability: string; args: Record<string, unknown> }, Json>;

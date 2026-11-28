@@ -6,7 +6,7 @@ import { native, onDesktopEvent, pickPath, request, rpc } from './lib/bridge';
 import { isSessionRunning, messageText, normalizeHistoryMessages, returnFromTerminal } from './lib/session-state';
 import { acknowledgeDraft, captureDraft, createDraft, updateDraft, type ComposerDraft } from './lib/composer-draft';
 import { SessionLifecycle } from './lib/session-lifecycle';
-import { editableEntry, messageImages, retryMessageIndex } from './lib/message-actions';
+import { activeMessageEntries, confirmEditedPrompt, editableEntry, messageImages, retryMessageIndex } from './lib/message-actions';
 import ProjectSessions from './components/ProjectSessions';
 import './components/conversation-actions.css';
 import { mergeCommandEntries, resolveCommand } from './lib/command-routes';
@@ -103,6 +103,7 @@ export default function App() {
   const [selectedText, setSelectedText] = useState('');
   const [sideQuestionSource, setSideQuestionSource] = useState<SideQuestionSource>();
   const [sideQuestionThreadId, setSideQuestionThreadId] = useState<string>();
+  const reselectSideQuestion = useRef<{ key: string; id: string } | undefined>(undefined);
   const [sideQuestionMetadata, setSideQuestionMetadata] = useState<{ key: string; threads: SideQuestionThreadSummary[] }>({ key: '', threads: [] });
   const [targetMessageId, setTargetMessageId] = useState('');
   const [contextTarget, setContextTarget] = useState<string | null>(null);
@@ -197,10 +198,15 @@ export default function App() {
   const slashCommands = mergeCommandEntries(commandCatalog, [...(session?.state.availableCommands ?? []).filter((entry: CatalogEntry) => entry.name !== 'swarm' && entry.name !== genUIReviewCommand), ...(swarmEnabled ? [{ name: 'swarm', kind: 'slash', source: 'extension', description: bootstrap.preferences.language === 'zh' ? '打开代理面板或指定协作目标' : 'Open agents or enter a collaboration goal' } as CatalogEntry] : [])]);
   const pending = Object.values(sessions).flatMap(s => s.pending.map(question => ({ sessionId: s.id, title: s.title, question })));
   const showError = useCallback((value: unknown) => { if (value instanceof DOMException && value.name === 'AbortError') return; setError(value instanceof Error ? value.message : String(value)); }, []);
-  const openDesktop = (tab: DesktopTab) => { setPage(null); setInspector(null); setDesktopTab(tab); setSettingsOpen(false); };
+  const openDesktop = (tab: DesktopTab, selected = false) => {
+    if (tab === 'side-questions' && !selected) {
+      setSelectedText(''); setSideQuestionSource(undefined); setSideQuestionThreadId(undefined); setSelectionNonce(value => value + 1);
+    }
+    setPage(null); setInspector(null); setDesktopTab(tab); setSettingsOpen(false);
+  };
   const openPage = (value: 'library' | 'schedules') => { setSettingsOpen(false); setDesktopTab(null); setInspector(null); setPage(value); };
   useEffect(() => { if (settingsOpen) setPage(null); }, [settingsOpen]);
-  const closePreview = () => { setInspector(null); setDesktopTab(null); };
+  const closePreview = () => { reselectSideQuestion.current = undefined; setInspector(null); setDesktopTab(null); };
   useEffect(() => { if (inspector) setDesktopTab(null); }, [inspector]);
   useDesktopSchedules({ enabled: !!bootstrap.runtime, configuration: bootstrap.preferences.generativeUI, onSession: value => lifecycle.put(value), onError: showError });
   useWorkspaceLayout(`workspace:${contextKey || sessionPathKey(cwd)}`, { sidebar, inspector, desktopTab }, value => { setSidebar(value.sidebar !== false); setInspector(['review', 'files', 'agents', 'tasks', 'tree'].includes(value.inspector) ? value.inspector : null); const allowed = ['search', 'git', 'worktrees', 'editor', 'terminals', 'artifacts', 'notes', 'side-questions', ...(bootstrap.preferences.features?.reviews ? ['structured-review'] : []), ...(bootstrap.preferences.features?.browser ? ['browser'] : [])]; setDesktopTab(allowed.includes(value.desktopTab) ? value.desktopTab : null); }, showError);
@@ -245,6 +251,7 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     let disposed = false;
     void onDesktopEvent(payload => {
+      if (payload.event.desktopSideQuestion === true) return;
       const completed = payload.event.type === 'session_settled' || payload.event.type === 'prompt_result' && payload.event.sessionSettled === true ? lifecycle.current[payload.sessionId] : undefined;
       lifecycle.event(payload);
       if (completed) {
@@ -415,19 +422,17 @@ export default function App() {
     const revision = selectionRevision.current;
     return lifecycle.run(() => prepareSession(false, { source: lifecycle.current[activeIdRef.current], cwd, draftKey: activeIdRef.current || `new:${sessionPathKey(cwd)}`, revision }));
   };
+  const ensureSideQuestionSession = async () => {
+    const value = await openSession();
+    if (!value.path) await lifecycle.refresh(value.id);
+    return lifecycle.current[value.id] ?? value;
+  };
   const openConfigurationSession = () => lifecycle.run(() => {
     const source = lifecycle.configuration(lifecycle.current[activeIdRef.current], cwd);
     return prepareSession(false, { source, cwd, draftKey: `configuration:${sessionPathKey(cwd)}`, revision: selectionRevision.current, background: true });
   });
   const reconnectSettingsSession = (forConfiguration = false) => lifecycle.run(async () => {
     const active = lifecycle.current[activeIdRef.current];
-  const ensureSideQuestionSession = () => lifecycle.run(async () => {
-    const existing = lifecycle.current[activeIdRef.current];
-    if (existing && !existing.historyOnly && !lifecycle.isReleased(existing.id)) return existing;
-    const value = await lifecycle.prepare({ source: existing, cwd, title: t.newTitle, visible: false, canReuse: () => false });
-    if (!activeIdRef.current || activeIdRef.current === existing?.id) replaceActiveId(value.id);
-    return value;
-  });
     const source = forConfiguration ? lifecycle.configuration(active, cwd) : active;
     if (isSessionRunning(source) || source?.pending.length || source?.state.btwRecords?.some((record: Json) => (record.followUps?.at(-1) ?? record).status === 'running')) {
       throw Error(bootstrap.preferences.language === 'zh' ? '请在当前会话运行完成后重新连接。' : 'Reconnect after the current session finishes running.');
@@ -512,11 +517,13 @@ export default function App() {
     }
     actionPending.current = 'send';
     const submission = captureDraft(preserveDraft ? createDraft<ComposerAttachment>(text) : composerDraft);
+    const edit = submission.draft.edit;
     const target: SessionTarget = { source: session, cwd, draftKey, revision: selectionRevision.current };
     setSending(true); setError(''); setPinNonce(value => value + 1);
     try {
       const slash = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
-      if (slash?.[1] === 'swarm') {
+      if (edit && slash) throw Error(bootstrap.preferences.language === 'zh' ? '编辑重发需要对话正文。请先取消编辑再运行斜杠命令。' : 'Enter a conversation message. Cancel editing before running a slash command.');
+      if (!edit && slash?.[1] === 'swarm') {
         if (!swarmEnabled) throw Error(bootstrap.preferences.language === 'zh' ? '请在进阶设置中启用 Swarm 协作。' : 'Enable Swarm collaboration in Advanced Settings.');
         if (submission.attachments.length || submission.references.length) throw Error(bootstrap.preferences.language === 'zh' ? '请直接输入协作目标。附件和引用已保留在草稿中。' : 'Enter the collaboration goal as text. Attachments and references are still in your draft.');
         const task = slash[2]?.trim();
@@ -531,17 +538,56 @@ export default function App() {
         if (acknowledgeDraft(submission)) showDraft(submission.draft);
         return;
       }
-      if (slash && !submission.attachments.length && !submission.references.length) {
+      if (slash && !edit && !submission.attachments.length && !submission.references.length) {
         const entry = slashCommands.find(item => item.kind === 'slash' && (item.name === slash[1] || item.aliases?.includes(slash[1])));
         if (entry && navigateCommand(entry, slash[2] ?? '')) { if (acknowledgeDraft(submission)) showDraft(submission.draft); return; }
       }
       await lifecycle.run(async () => {
         const current = await prepareSession(true, target);
         if (current.historyOnly) throw Error(t.launchError);
-        lifecycle.update(current.id, current => ({ ...current, hidden: false }));
-        const command = isSessionRunning(current) ? delivery === 'follow_up' ? 'follow_up' : 'steer' : 'prompt';
         const body = encodeReferencedPrompt(text, submission.references);
-        await sendGenUIPrompt(current.path ?? current.id, body, bootstrap.preferences.generativeUI, message => rpc(current.id, command, attachmentPayload(message, submission.attachments)));
+        const command = !edit && isSessionRunning(current) ? delivery === 'follow_up' ? 'follow_up' : 'steer' : 'prompt';
+        await sendGenUIPrompt(current.path ?? current.id, body, bootstrap.preferences.generativeUI, async message => {
+          const fields = attachmentPayload(message, submission.attachments);
+          if (!edit) return rpc(current.id, command, fields);
+          const tree = await rpc(current.id, 'get_entries');
+          if (tree.desktopEdit !== true) throw Error(t.editedMessageRuntime);
+          const entry = editableEntry(tree, edit.entryId);
+          if (!entry) throw Error(t.messageChanged);
+          const previous = lifecycle.current[current.id] ?? current;
+          const id = `desktop-edit-${crypto.randomUUID()}`;
+          const stored = async () => activeMessageEntries(await rpc(current.id, 'get_entries', { flush: true })).some(({ message }) => message?.desktopEditId === id);
+          try {
+            const result = await rpc(current.id, 'navigate_tree', { entryId: entry.id });
+            if (result.cancelled || result.aborted) throw Error(t.messageChanged);
+            const prefix = activeMessageEntries({ ...tree, leafId: entry.parentId ?? null });
+            const messages = normalizeHistoryMessages(prefix.map(entry => ({ ...entry.message, id: entry.id })), 'rewind');
+            lifecycle.update(current.id, view => ({ ...clearQuestions(view), messages, nextCursor: undefined, afterCursor: undefined }));
+            return await confirmEditedPrompt(current.id, id, () => rpc(current.id, 'prompt', { ...fields, id }), stored, t.editedMessageNotSent);
+          } catch (error) {
+            // RPC 超时不会取消还在扩展里的输入。先撤回这次编辑，再检查分支。
+            if (String(error).includes('prompt timed out')) await rpc(current.id, 'abort').catch(() => {});
+            const latest = await rpc(current.id, 'get_entries', { flush: true }).catch(() => undefined);
+            if (latest && activeMessageEntries(latest).some(({ message }) => message?.desktopEditId === id)) return;
+            if (!latest && previous.path) {
+              const page = await request('session.history', { path: previous.path, limit: 100 }).catch(() => undefined);
+              if (page?.messages.some(item => item.desktopEditId === id)) {
+                const messages = normalizeHistoryMessages(page.messages, 'reconnect');
+                lifecycle.update(current.id, view => ({ ...view, messages, nextCursor: page.nextCursor ?? undefined, afterCursor: undefined }));
+                return;
+              }
+            }
+            const live = latest ?? await rpc(current.id, 'get_entries').catch(() => undefined);
+            if (live && live.leafId !== tree.leafId) {
+              await rpc(current.id, 'navigate_tree', { entryId: tree.leafId, restoreLeaf: true });
+              if ((await rpc(current.id, 'get_entries')).leafId !== tree.leafId) throw Error(t.messageChanged);
+            }
+            lifecycle.update(current.id, view => ({ ...view, messages: previous.messages, nextCursor: previous.nextCursor, afterCursor: previous.afterCursor }));
+            throw error;
+          }
+        });
+        if (edit) delete submission.draft.edit;
+        lifecycle.update(current.id, view => ({ ...view, hidden: false }));
         for (const item of submission.attachments) if (item.type === 'file') item.managed = false;
         if (acknowledgeDraft(submission)) showDraft(submission.draft);
         if (current.title === t.newTitle && !body.startsWith('/')) { const title = (text || submission.attachments.map(item => item.name).join(', ') || submission.references[0]?.content || t.newTitle).replace(/\s+/g, ' ').slice(0, 70); lifecycle.update(current.id, current => ({ ...current, title })); await rpc(current.id, 'set_session_name', { name: title }).catch(showError); }
@@ -579,9 +625,8 @@ export default function App() {
   const recallLast = () => { const list = session?.messages ?? []; for (let i = list.length - 1; i >= 0; i--) if (list[i].role === 'user') { const prompt = parseReferencedPrompt(displayUserPrompt(messageText(list[i]))); changeDraft(composerDraft, prompt.body, composerDraft.attachments, prompt.references); return; } };
   const prepareCommand = (text: string) => { changeDraft(composerDraft, text); setPage(null); setSettingsOpen(false); requestAnimationFrame(() => textarea.current?.focus()); };
   const reference = (value: string | ConversationReference[]) => { const additions = typeof value === 'string' ? [createMessageReference({ sessionId: session?.id, sessionPath: session?.path, sessionTitle: session?.title }, { id: `material:${crypto.randomUUID()}`, role: 'message', content: value })] : value; changeDraft(composerDraft, composerDraft.text, composerDraft.attachments, appendReferences(composerDraft.references, additions)); setSettingsOpen(false); requestAnimationFrame(() => textarea.current?.focus()); };
-  const openSideQuestionThread = (id: string) => { setSelectedText(''); setSideQuestionSource(undefined); setSideQuestionThreadId(id); setSelectionNonce(value => value + 1); openDesktop('side-questions'); };
-  const selectionAction = (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => { if (action === 'quote') reference(context?.references ?? text); else { setSelectedText(text); setSideQuestionSource(context?.source); setSideQuestionThreadId(undefined); setSelectionNonce(value => value + 1); openDesktop(action === 'note' ? 'notes' : 'side-questions'); } };
-  const askSideQuestion = async (question: string, recordId?: string, images?: { type: 'image'; data: string; mimeType: string }[]) => { const current = await openSession(); return { ...await rpc<Json>(current.id, 'btw', { question, recordId, images }), desktopSessionId: current.id }; };
+  const openSideQuestionThread = (id: string) => { setSelectedText(''); setSideQuestionSource(undefined); setSideQuestionThreadId(id); setSelectionNonce(value => value + 1); openDesktop('side-questions', true); };
+  const selectionAction = (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => { if (action === 'quote') reference(context?.references ?? text); else { setSelectedText(text); setSideQuestionSource(context?.source); const reselect = reselectSideQuestion.current; setSideQuestionThreadId(action === 'btw' && reselect?.key === sideQuestionsKey ? reselect.id : undefined); reselectSideQuestion.current = undefined; setSelectionNonce(value => value + 1); openDesktop(action === 'note' ? 'notes' : 'side-questions', true); } };
   const cancelSideQuestion = async (recordId?: string, desktopSessionId?: string) => { const current = desktopSessionId ? lifecycle.current[desktopSessionId] : undefined; return current && !current.historyOnly && !lifecycle.isReleased(current.id) ? rpc<Json>(current.id, 'btw_cancel', { recordId }) : { cancelled: false }; };
   const exportMarkdown = async (mode: 'full' | 'results') => { if (!session) return; try { const directory = await pickPath(true); if (!directory) return; const path = `${directory}/${session.title.replace(/[<>:"/\\|?*]/g, '_').slice(0, 80) || '会话'}-${mode === 'full' ? '记录' : '结果'}.md`; const fields = { path, title: session.title, mode, ...(session.path ? { sessionPath: session.path } : { messages: session.messages }) }; const result = await request('export.markdown', fields); if (result.existing && window.confirm(`${bootstrap.preferences.language === 'zh' ? '覆盖已有文件？' : 'Overwrite existing file?'}\n${path}`)) await request('export.markdown', { ...fields, overwrite: true, baseRevision: result.revision }); } catch (error) { showError(error); } };
   const exportSideQuestions = async (content: string, filename: string) => { const directory = await pickPath(true); if (!directory) return; const path = `${directory}/${filename.replace(/[<>:"/\\|?*]/g, '_').slice(0, 160)}`; const fields = { path, content }; const result = await request('export.markdown', fields); if (result.existing && window.confirm(`${bootstrap.preferences.language === 'zh' ? '覆盖已有文件？' : 'Overwrite existing file?'}\n${path}`)) await request('export.markdown', { ...fields, overwrite: true, baseRevision: result.revision }); };
@@ -605,9 +650,6 @@ export default function App() {
   const editMessage = async (message: Message) => {
     if (!session || !message.entryId || busy || sending || actionPending.current) return;
     const target: SessionTarget = { source: session, cwd, draftKey, revision: selectionRevision.current };
-    const previousDraft = draft;
-    const previousImages = attachments;
-    const previousReferences = references;
     actionPending.current = 'edit'; setMessageAction(true); setError('');
     try {
       await lifecycle.run(async () => {
@@ -616,24 +658,21 @@ export default function App() {
         const entry = editableEntry(tree, message.entryId);
         if (!entry) throw Error(t.messageChanged);
         if (selectionRevision.current !== target.revision && activeIdRef.current !== current.id) throw new DOMException('Cancelled', 'AbortError');
-        const result = await rpc(current.id, 'branch', { entryId: entry.id });
-        if (result.cancelled) return;
-        const state = await rpc(current.id, 'get_state');
-        const page = await lifecycle.readMessages(current.id, state.sessionFile);
-        const previous = current.path ? { ...current, id: `history:${sessionPathKey(current.path)}`, historyOnly: true, status: 'ready', pending: [] } : undefined;
-        if (previous) {
-          drafts.current[previous.id] = createDraft(previousDraft, previousImages, previousReferences);
-        }
-        lifecycle.put({ ...clearQuestions(current), state, path: state.sessionFile, messages: normalizeHistoryMessages(page.messages, 'branch'), nextCursor: page.nextCursor, hidden: false, status: 'ready' });
-        if (previous) lifecycle.put(previous);
-        const prompt = parseReferencedPrompt(displayUserPrompt(result.text ?? ''));
-        changeDraft(getDraft(current.id), prompt.body, messageImages(entry.message), prompt.references);
-        if (activeIdRef.current === current.id || selectionRevision.current === target.revision) {
-          setActiveId(current.id); showDraft(getDraft(current.id)); textarea.current?.focus();
-        }
-        await refreshHistory(current.cwd);
+        const value = getDraft(current.id);
+        const previous = value.edit?.previous ?? { text: value.text, attachments: value.attachments, references: value.references };
+        const prompt = parseReferencedPrompt(displayUserPrompt(messageText(entry.message)));
+        value.edit = { entryId: entry.id, previous };
+        changeDraft(value, prompt.body, messageImages(entry.message), prompt.references);
+        if (activeIdRef.current === current.id) textarea.current?.focus();
       });
     } catch (error) { showError(error); } finally { actionPending.current = false; setMessageAction(false); activateRuntime(); }
+  };
+  const cancelEdit = () => {
+    const edit = composerDraft.edit;
+    if (!edit) return;
+    delete composerDraft.edit;
+    changeDraft(composerDraft, edit.previous.text, edit.previous.attachments, edit.previous.references);
+    textarea.current?.focus();
   };
   const retryTurn = async () => {
     if (!session || retryMessageIndex(session.messages) < 0 || busy || sending || actionPending.current) return;
@@ -766,7 +805,7 @@ export default function App() {
           </div>
         </WindowSlot>
         {error && <div className="error-banner" role="alert"><CircleHelp size={16} /><span>{localizeError(error, bootstrap.preferences.language)}</span><button className="icon-button" title={t.dismiss} onClick={() => setError('')}><X size={15} /></button></div>}
-        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={openDesktop} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={desktopTab === 'side-questions' ? ensureSideQuestionSession : openSession} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector onTab={setInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
+        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onReselectSideQuestion={id => { reselectSideQuestion.current = id ? { key: sideQuestionsKey, id } : undefined; }} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={openDesktop} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={desktopTab === 'side-questions' ? ensureSideQuestionSession : openSession} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector onTab={setInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
           {transcript ?? <div className="welcome">
             <div className="welcome-content">
               <svg className="welcome-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
@@ -794,6 +833,7 @@ export default function App() {
             {session && !session.historyOnly && <QueuedMessages key={sessionKey(session)} begin={beginQueueAction} end={endQueueAction} session={session} t={t} disabled={sending || messageAction} refresh={() => lifecycle.refresh(session.id, false, t.newTitle)} restore={(text, attachments) => restoreQueuedDraft(session.id, text, attachments)} onError={showError} />}
             <AttachmentDropZone language={bootstrap.preferences.language} disabled={sending || (messageAction && actionPending.current === 'edit')} busy={preparingAttachments > 0} addFiles={addAttachmentFiles} addPaths={addAttachmentPaths} addPrepared={addPreparedAttachments} onError={showError}><div className={`composer ${busy ? 'is-busy' : ''}`}>
               {attachments.length > 0 && <ComposerAttachments items={attachments} language={bootstrap.preferences.language} disabled={sending || (messageAction && actionPending.current === 'edit')} name={attachmentName} remove={removeAttachment} />}
+              {composerDraft.edit && <div className="composer-edit-status"><span>{t.editMessage}</span><button className="quiet-button" type="button" disabled={sending} onClick={cancelEdit}>{t.cancel}</button></div>}
               <ComposerReferences references={references} onRemove={id => changeDraft(composerDraft, composerDraft.text, composerDraft.attachments, composerDraft.references.filter(value => value.id !== id))} /><ComposerInput key={composerDraft.id} textareaRef={textarea} value={draft} onChange={text => changeDraft(composerDraft, text)} onSend={() => void send()} onRecall={recallLast} commands={slashCommands} language={bootstrap.preferences.language} onCommandsOpen={() => void loadSlashCommands()} disabled={messageAction && actionPending.current === 'edit'} cwd={cwd} t={t} />
               <div className="composer-toolbar"><input className="visually-hidden" type="file" tabIndex={-1} accept="image/*" multiple ref={fileInput} onChange={event => { const input = event.currentTarget; void addAttachmentFiles(Array.from(input.files ?? [])).catch(showError); input.value = ''; }} />
                 <div className="attachment-control" ref={attachmentControl} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setAttachmentMenu(false); }}>

@@ -1,6 +1,9 @@
 import type { ConversationReference } from './references';
 
-export interface ComposerDraft<Attachment> { id: string; text: string; attachments: Attachment[]; references: ConversationReference[]; revision: number }
+export interface ComposerDraft<Attachment> {
+  id: string; text: string; attachments: Attachment[]; references: ConversationReference[]; revision: number;
+  edit?: { entryId: string; previous: Pick<ComposerDraft<Attachment>, 'text' | 'attachments' | 'references'> };
+}
 
 export const createDraft = <Attachment,>(text = '', attachments: Attachment[] = [], references: ConversationReference[] = []): ComposerDraft<Attachment> => ({ id: crypto.randomUUID(), text, attachments, references, revision: 0 });
 

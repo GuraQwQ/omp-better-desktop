@@ -7,6 +7,7 @@ import { advancedFeatures } from '../lib/desktop-preferences';
 import type { DesktopRequestArgs } from '../lib/desktop-commands';
 import RequestCaptures from '../components/RequestCaptures';
 import BrowseSettings from './BrowseSettings';
+import Select from '../components/Select';
 import './advanced-settings.css';
 
 interface CaptureStatus { enabled: boolean; supported: boolean; directory: string; count: number; bytes: number; maxBytes: number }
@@ -37,9 +38,12 @@ export default function AdvancedSettings({ language, preferences, change, cwd, s
     try { setStatus(await request(...args)); setRevision(value => value + 1); } catch (error) { setError(String(error)); } finally { setWorking(false); }
   };
   const mb = (bytes: number) => new Intl.NumberFormat(language === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 1 }).format(bytes / 1024 / 1024);
+  const zh = language === 'zh';
+  const sideTools = zh ? '旁问工具权限' : 'Side-question tools';
   return <div className="advanced-settings"><h2>{text.title}</h2>
     {Object.entries(advancedFeatures).map(([key, feature]) => <div className="setting-row" key={key}><div><strong id={`feature-${key}`}>{language === 'zh' ? feature.label : feature.enLabel}</strong><small>{language === 'zh' ? feature.hint : feature.enHint}</small></div><input className="capture-switch" type="checkbox" role="switch" aria-labelledby={`feature-${key}`} checked={preferences.features?.[key as keyof typeof advancedFeatures] === true} onChange={event => change({ features: { [key]: event.target.checked } })} /></div>)}
     <BrowseSettings key={cwd} language={language} cwd={cwd} sessionId={sessionId} ensureSession={ensureSession} reconnectSession={reconnectSession} />
+    <div className="setting-row"><div><strong>{sideTools}</strong><small>{zh ? '选择旁问可执行的工具。下一次发送时生效。' : 'Choose which tools side questions may run. Applies to the next question.'}</small></div><Select label={sideTools} value={preferences.sideQuestionTools ?? 'none'} options={[{ value: 'none', label: zh ? '关闭' : 'Off' }, { value: 'read', label: zh ? '只允许查询和读取' : 'Search and read only' }, { value: 'all', label: zh ? '全部' : 'All' }]} onChange={value => change({ sideQuestionTools: value as Preferences['sideQuestionTools'] })} /></div>
     {error && <div role="alert"><p>{localizeError(error, language)}</p><button className="quiet-button" disabled={working} onClick={() => setRevision(value => value + 1)}>{text.retry}</button></div>}
     {!status && !error ? <p role="status">{text.loading}</p> : status && <>
       <div className="setting-row"><div><strong id="request-capture-label">{text.capture}</strong><small>{text.description}</small></div><input className="capture-switch" type="checkbox" role="switch" aria-labelledby="request-capture-label" checked={status.enabled} disabled={working || !status.supported} onChange={event => void act('requests.configure', { enabled: event.target.checked })} /></div>

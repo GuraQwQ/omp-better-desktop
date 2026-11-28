@@ -22,10 +22,9 @@ interface Props {
   openFile?: { path: string; line?: number; nonce?: number };
   tab: DesktopTab; cwd: string; language: Language; preferences: Preferences; session?: SessionView; selection?: string; selectionNonce?: number;
   onEnsureSession: () => Promise<SessionView>;
-  sideQuestionSource?: SideQuestionSource; sideQuestionThreadId?: string; onSideQuestionThreadsChange?: (threads: SideQuestionThreadSummary[]) => void;
+  sideQuestionSource?: SideQuestionSource; sideQuestionThreadId?: string; onSideQuestionThreadsChange?: (threads: SideQuestionThreadSummary[]) => void; onReselectSideQuestion: (id?: string) => void;
   onTab: (tab: DesktopTab) => void; onClose: () => void; onOpen: (summary: SessionSummary, messageId?: string) => void;
   onReference: (text: string | ConversationReference[]) => void; onPrompt: (text: string) => void;
-  onSideQuestion: (question: string, recordId?: string, images?: { type: 'image'; data: string; mimeType: string }[]) => Promise<Json>;
   onCancelSideQuestion: (recordId?: string, desktopSessionId?: string) => Promise<Json>; onExportSideQuestions: (content: string, filename: string) => Promise<void>;
   onProject: (path: string) => void; onArchiveChange: () => void;
 }
@@ -34,14 +33,14 @@ export default function DesktopTools(props: Props) {
   const [error, setError] = useState('');
   const [connectionRetry, setConnectionRetry] = useState(0);
   const onError = (error: unknown) => setError(error instanceof Error ? error.message : String(error));
-  const connecting = props.tab === 'side-questions' && !props.session;
+  const connecting = props.tab === 'side-questions' && !props.session?.path;
   useEffect(() => {
     if (!native || !connecting) return;
     let cancelled = false;
     setError('');
     void props.onEnsureSession().catch(error => { if (!cancelled) onError(error); });
     return () => { cancelled = true; };
-  }, [connecting, props.tab, props.cwd, props.session?.id, connectionRetry]);
+  }, [connecting, props.tab, props.cwd, connectionRetry]);
   const allowed = (tab: DesktopTab) => tab === 'structured-review' ? props.preferences.features?.reviews === true : tab === 'browser' ? props.preferences.features?.browser === true : true;
   const tabs = (Object.keys(titles) as DesktopTab[]).filter(allowed).filter(tab => !workspaceTabs.includes(tab as typeof workspaceTabs[number]) || tab === 'search');
   const sessionKey = `${props.cwd}:${props.session?.path ?? props.session?.id ?? 'scratch'}`;
@@ -54,7 +53,7 @@ export default function DesktopTools(props: Props) {
       : workspaceTabs.includes(props.tab as typeof workspaceTabs[number]) ? <WorkspaceTools openFile={props.openFile} cwd={props.cwd} language={props.language} initialTab={props.tab as typeof workspaceTabs[number]} onProject={props.onProject} />
           : props.tab === 'artifacts' ? <Artifacts key={props.cwd} cwd={props.cwd} onError={onError} />
             : props.tab === 'notes' ? <Notes key={sessionKey} session={props.session} selection={props.selection} selectionNonce={props.selectionNonce} onReference={props.onReference} onError={onError} />
-              : props.tab === 'side-questions' ? <SideQuestions key={sessionKey} cwd={props.cwd} session={props.session} selection={props.selection} selectionNonce={props.selectionNonce} sideQuestionSource={props.sideQuestionSource} sideQuestionThreadId={props.sideQuestionThreadId} onSideQuestionThreadsChange={props.onSideQuestionThreadsChange} language={props.language} onSideQuestion={props.onSideQuestion} onCancelSideQuestion={props.onCancelSideQuestion} onExportSideQuestions={props.onExportSideQuestions} onOpen={props.onOpen} onReference={props.onReference} />
+              : props.tab === 'side-questions' ? <SideQuestions key={sessionKey} cwd={props.cwd} session={props.session} selection={props.selection} selectionNonce={props.selectionNonce} sideQuestionSource={props.sideQuestionSource} sideQuestionThreadId={props.sideQuestionThreadId} onSideQuestionThreadsChange={props.onSideQuestionThreadsChange} onReselect={props.onReselectSideQuestion} language={props.language} onEnsureSession={props.onEnsureSession} preferences={props.preferences} onCancelSideQuestion={props.onCancelSideQuestion} onExportSideQuestions={props.onExportSideQuestions} onOpen={props.onOpen} onReference={props.onReference} />
                 : props.tab === 'structured-review' ? <Reviews key={sessionKey} session={props.session} onPrompt={props.onPrompt} onError={onError} />
                   : <BrowserLinks language={props.language} onError={onError} />}</Suspense></div>
   </aside>;

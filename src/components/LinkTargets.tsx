@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, FileText, FolderOpen } from 'lucide-react';
+import { ExternalLink, FileText, FolderOpen, Image } from 'lucide-react';
 import { native, request } from '../lib/bridge';
 import { resolveLinkTarget, type LinkTarget } from '../lib/link-target';
 import type { Language } from '../lib/types';
+import { ImagePreview } from './ZoomableImage';
 import './link-targets.css';
 
 type OpenLink = (href: string, anchor: HTMLElement, x?: number, y?: number, sourceDirectory?: string) => boolean;
@@ -27,6 +28,7 @@ export function LinkTargets({ cwd, language, onOpenFile, children }: { cwd: stri
   const [busy, setBusy] = useState(false);
   const [isFile, setIsFile] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [image, setImage] = useState<{ src: string; alt: string }>();
   const menu = useRef<HTMLDivElement>(null);
   const currentSelection = useRef(selected); currentSelection.current = selected;
   const zh = language === 'zh';
@@ -57,17 +59,25 @@ export function LinkTargets({ cwd, language, onOpenFile, children }: { cwd: stri
     return () => { cancelled = true; document.removeEventListener('pointerdown', outside); document.removeEventListener('scroll', scroll, true); window.removeEventListener('resize', resize); };
   }, [selected]);
   useEffect(() => { close(); }, [cwd]);
-  const perform = async (action: 'browser' | 'reveal' | 'view') => {
+  const filePath = selected?.target.kind === 'file' ? selected.target.path : '';
+  const html = /\.html?$/i.test(filePath), picture = /\.(png|jpe?g|gif|webp)$/i.test(filePath);
+  const perform = async (action: 'browser' | 'reveal' | 'view' | 'image') => {
     if (!selected || selected.target.kind === 'invalid' || busy) return;
     const target = selected.target; setBusy(true); setError('');
     try {
       if (target.kind === 'url') { if (native) await request('system.open_url', { url: target.url }); else window.open(target.url, '_blank', 'noopener,noreferrer'); }
       else if (action === 'view') onOpenFile(target.relative ?? target.path, target.line);
+      else if (action === 'browser') await request('system.open_html', { path: target.path });
+      else if (action === 'image') {
+        const [value] = await request('attachment.paths', { paths: [target.path] });
+        if (value?.type !== 'image') throw Error(zh ? '无法读取图片。' : 'Unable to read image.');
+        setImage({ src: `data:${value.mimeType};base64,${value.data}`, alt: value.name });
+      }
       else await request('system.reveal_path', { path: target.path });
       if (currentSelection.current === selected) close(true);
     } catch (value) { if (currentSelection.current === selected) setError(String(value)); } finally { if (currentSelection.current === selected) setBusy(false); }
   };
-  return <LinkContext.Provider value={open}>{children}{selected && createPortal(<div ref={menu} className="link-target-menu ui-menu" role="menu" aria-label={zh ? '打开方式' : 'Open with'} style={{ left: selected.x, top: selected.y }} onKeyDown={event => {
+  return <LinkContext.Provider value={open}>{children}{image && <ImagePreview {...image} language={language} close={() => setImage(undefined)} />}{selected && createPortal(<div ref={menu} className="link-target-menu ui-menu" role="menu" aria-label={zh ? '打开方式' : 'Open with'} style={{ left: selected.x, top: selected.y }} onKeyDown={event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
     if (event.key === 'Tab') close();
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -79,7 +89,8 @@ export function LinkTargets({ cwd, language, onOpenFile, children }: { cwd: stri
     {selected.target.kind === 'url' ? <button role="menuitem" disabled={busy} onClick={() => void perform('browser')}><ExternalLink size={14} />{zh ? '在系统浏览器中打开' : 'Open in system browser'}</button> : selected.target.kind === 'file' && <>
       <button role="menuitem" disabled={busy} onClick={() => void perform('reveal')}><FolderOpen size={14} />{zh ? '在文件管理器中显示' : 'Show in file manager'}</button>
       {checking && <p className="link-target-status" role="status">{zh ? '正在检查文件…' : 'Checking file…'}</p>}
-      {isFile && <button role="menuitem" disabled={busy} onClick={() => void perform('view')}><FileText size={14} />{zh ? '在内置查看器中打开' : 'Open in built-in viewer'}</button>}
+      {isFile && html && <button role="menuitem" disabled={busy} onClick={() => void perform('browser')}><ExternalLink size={14} />{zh ? '在外部浏览器中打开' : 'Open in external browser'}</button>}
+      {isFile && (picture ? <button role="menuitem" disabled={busy} onClick={() => void perform('image')}><Image size={14} />{zh ? '查看图片' : 'View image'}</button> : <button role="menuitem" disabled={busy} onClick={() => void perform('view')}><FileText size={14} />{zh ? '在内置查看器中打开' : 'Open in built-in viewer'}</button>)}
     </>}
     {error && <p className="link-target-error" role="alert">{error}</p>}
   </div>, document.body)}</LinkContext.Provider>;

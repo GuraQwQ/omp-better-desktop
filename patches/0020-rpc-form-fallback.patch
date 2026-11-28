@@ -1,0 +1,12 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -1729,6 +1729,8 @@
+ 		}
+ 
+ 		get formDialog(): ExtensionUIContext["formDialog"] {
++			// 桌面前端使用逐字段对话，沿用 ask 工具的内建回退。
++			if (process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1") return undefined;
+ 			return (html, dialogOptions) =>
+ 				requestRpcFormDialog(
+ 					this.pendingRequests,

@@ -4,6 +4,7 @@ import ZoomableImage from './ZoomableImage';
 import { LinkSource, TargetLink } from './LinkTargets';
 import { safeGenUIUrl } from '../lib/genui';
 import remarkGfm from 'remark-gfm';
+import { linkUserFileMentions } from '../lib/file-mentions';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
@@ -49,7 +50,7 @@ function CodeBlock({ t, children, ...props }: ComponentPropsWithoutRef<'pre'> & 
 }
 
 // 独立成块以便按需加载：react-markdown 与 remark-gfm 不进入主包。
-export default function MarkdownBody({ text, t, live = false, sourceDirectory, inlineImages = true }: { text: string; t: Copy; live?: boolean; sourceDirectory?: string; inlineImages?: boolean }) {
+export default function MarkdownBody({ text, t, live = false, sourceDirectory, fileMentions = false, inlineImages = true }: { text: string; t: Copy; live?: boolean; sourceDirectory?: string; fileMentions?: boolean; inlineImages?: boolean }) {
   const previous = useRef(text);
   const from = previous.current.length;
   const reveal = live && text.startsWith(previous.current) && from < text.length && document.documentElement.dataset.motion === 'rich' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -59,5 +60,5 @@ export default function MarkdownBody({ text, t, live = false, sourceDirectory, i
     img: ({ node: _node, ...props }: WithNode<'img'>) => inlineImages ? <ZoomableImage {...props} /> : props.src ? <TargetLink href={props.src}>{props.alt || props.src}</TargetLink> : props.alt,
     pre: ({ node: _node, ...props }: WithNode<'pre'>) => <CodeBlock t={t} {...props} />,
   }), [t, inlineImages]);
-  return <LinkSource directory={sourceDirectory}><ReactMarkdown urlTransform={(url, key) => key === 'src' ? safeGenUIUrl(url, true) ?? defaultUrlTransform(url) : key === 'href' && /^(?:file:|[a-z]:[\\/])/i.test(url) ? url : defaultUrlTransform(url)} remarkPlugins={[remarkGfm, remarkMath, markdownMath(text), ...(reveal ? [() => (tree: Parameters<typeof revealStreamText>[0]) => revealStreamText(tree, from, text)] : [])]} rehypePlugins={[rehypeKatex]} components={components}>{text}</ReactMarkdown></LinkSource>;
+  return <LinkSource directory={sourceDirectory}><ReactMarkdown urlTransform={(url, key) => key === 'src' ? safeGenUIUrl(url, true) ?? defaultUrlTransform(url) : key === 'href' && /^(?:file:|[a-z]:[\\/])/i.test(url) ? url : defaultUrlTransform(url)} remarkPlugins={[remarkGfm, remarkMath, markdownMath(text), ...(fileMentions ? [linkUserFileMentions] : []), ...(reveal ? [() => (tree: Parameters<typeof revealStreamText>[0]) => revealStreamText(tree, from, text)] : [])]} rehypePlugins={[rehypeKatex]} components={components}>{text}</ReactMarkdown></LinkSource>;
 }

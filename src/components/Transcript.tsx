@@ -18,7 +18,7 @@ import type { GenUIConfiguration } from '../lib/genui-config';
 import { selectionMenuPosition } from '../lib/selection-menu';
 import './desktop-tools.css';
 import { createMessageReference, createToolCallReference, parseReferencedPrompt, type ConversationReference, type ReferenceSource, type SelectionContext } from '../lib/references';
-import { readReferenceSelection } from '../lib/reference-selection';
+import { readReferenceSelection, selectedSideQuestionSource } from '../lib/reference-selection';
 import type { SideQuestionThreadSummary } from '../lib/side-questions';
 import { ReferenceCards } from './ComposerReferences';
 import SideQuestionMarkers from './SideQuestionMarkers';
@@ -46,8 +46,8 @@ const loadMarkdown = () => import('./MarkdownBody');
 const MarkdownBody = lazy(loadMarkdown);
 setTimeout(() => void loadMarkdown(), 300);
 
-const Markdown = memo(function Markdown({ text, t, live = false }: { text: string; t: CopyText; live?: boolean }) {
-  return <Suspense fallback={<p className="preserve-lines">{text}</p>}><MarkdownBody text={text} t={t} live={live} /></Suspense>;
+const Markdown = memo(function Markdown({ text, t, live = false, fileMentions }: { text: string; t: CopyText; live?: boolean; fileMentions?: boolean }) {
+  return <Suspense fallback={<p className="preserve-lines">{text}</p>}><MarkdownBody text={text} t={t} live={live} fileMentions={fileMentions} /></Suspense>;
 });
 
 // 长等待（压缩、重试、长回合）要看得出仍在进行：动态标签，5 秒后显示用时，30 秒后解释原因。
@@ -80,7 +80,7 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
   const rich = genui?.configuration.enabled && message.role === 'assistant';
   const renderText = (value: string, key?: number) => {
     const prompt = message.role === 'user' ? parseReferencedPrompt(displayUserPrompt(value)) : { body: value, references: [] };
-    return <div key={key} className="message-reference-text"><ReferenceCards references={prompt.references} /><div data-reference-kind="text">{rich ? <Suspense fallback={<Markdown text={value} t={t} live={live} />}><RichMessage text={value} id={key === undefined ? message.id : `${message.id}-${key}`} {...genui!} isStreaming={live} repairs={repairs} canReview={!active} autoRepair={genui?.reviewMessageIds?.includes(message.id)} /></Suspense> : <Markdown text={prompt.body} t={t} live={live && message.role === 'assistant'} />}</div></div>;
+    return <div key={key} className="message-reference-text"><ReferenceCards references={prompt.references} /><div data-reference-kind="text">{rich ? <Suspense fallback={<Markdown text={value} t={t} live={live} />}><RichMessage text={value} id={key === undefined ? message.id : `${message.id}-${key}`} {...genui!} isStreaming={live} repairs={repairs} canReview={!active} autoRepair={genui?.reviewMessageIds?.includes(message.id)} /></Suspense> : <Markdown text={prompt.body} t={t} fileMentions={message.role === 'user'} live={live && message.role === 'assistant'} />}</div></div>;
   };
   return <article data-message-id={message.id} className={`message message-${message.role}${activityOnly ? ' message-activity' : ''}${live ? ' is-streaming' : ''}`}>
     {message.role === 'user' && <div className="message-label">{t.you}</div>}
@@ -95,7 +95,8 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
 });
 
 export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true, showDebugMessages = false, messages: source, t, busy, activity, runStartedAt, loadEarlier, loadLater, loadingEarlier = false, onEdit, onRetry, actionsDisabled = false, genui, targetMessageId, onSelection, referenceSource = {}, onReference, sideQuestionThreads, onSideQuestionThread }: { restoreKey: string; pinNonce?: number; showTurns?: boolean; showDebugMessages?: boolean; messages: Message[]; t: CopyText; busy: boolean; activity?: Activity; runStartedAt?: number; loadEarlier?: () => void; loadLater?: () => void; loadingEarlier?: boolean; onEdit?: (message: Message) => void; onRetry?: () => void; actionsDisabled?: boolean; genui?: GenUIContext; targetMessageId?: string; onSelection?: (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => void; referenceSource?: ReferenceSource; onReference?: (references: ConversationReference[]) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
-  const [selection, setSelection] = useState<{ text: string; x: number; y: number; context: SelectionContext } | null>(null);
+  const [selection, setSelection] = useState<{ text: string; x: number; y: number; context: SelectionContext; sideSource?: SelectionContext['source'] } | null>(null);
+  const [selectedEntries, setSelectedEntries] = useState(new Map<string, string>());
   const selectionToolbar = useRef<HTMLDivElement>(null);
   const [selectionPosition, setSelectionPosition] = useState({ left: 0, top: 0 });
   const repairs = useMemo(() => genui?.configuration.enabled ? collectGenUIRepairs(source.filter(message => message.role === 'assistant').map(messageText)) : {}, [source, genui?.configuration.enabled]);
@@ -112,13 +113,14 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
     for (const thread of sideQuestionThreads ?? []) {
       if (thread.source.kind !== 'selection') continue;
       const scope = thread.source;
-      const start = source.findIndex(message => message.id === scope.messageId);
-      const end = source.findIndex(message => message.id === (scope.endMessageId ?? scope.messageId));
+      const indexOf = (id: string) => source.findIndex(message => message.id === id || (message.entryId ?? selectedEntries.get(message.id)) === id);
+      const start = indexOf(scope.messageId);
+      const end = indexOf(scope.endMessageId ?? scope.messageId);
       const ids = start >= 0 && end >= start ? source.slice(start, end + 1).map(message => message.id) : [scope.messageId, scope.endMessageId].filter((id): id is string => !!id);
       for (const id of ids) map.set(id, [...(map.get(id) ?? []), thread]);
     }
     return map;
-  }, [source, sideQuestionThreads]);
+  }, [source, sideQuestionThreads, selectedEntries]);
   const referenceMessage = (message: Message, block?: ContentBlock) => {
     const original = source.find(value => value.id === message.id) ?? message;
     onReference?.([block ? createToolCallReference(referenceSource, original, block, loadEarlier ? undefined : turns.get(message.id)) : createMessageReference(referenceSource, original, undefined, loadEarlier ? undefined : turns.get(message.id))]);
@@ -159,7 +161,13 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
     const range = value.getRangeAt(0); const context = readReferenceSelection(range, root, source, referenceSource, loadEarlier ? undefined : turns);
     if (!context) { setSelection(null); return; }
     const rect = Array.from(range.getClientRects()).at(-1) ?? range.getBoundingClientRect();
-    setSelection({ text: context.references.map(reference => reference.content).join('\n\n').trim(), context, x: 'clientX' in event ? event.clientX : rect.right, y: 'clientY' in event ? event.clientY : rect.bottom });
+    const selected = { text: context.references.map(reference => reference.content).join('\n\n').trim(), context, x: 'clientX' in event ? event.clientX : rect.right, y: 'clientY' in event ? event.clientY : rect.bottom };
+    setSelection(selected);
+    if (onSelection) void selectedSideQuestionSource(context, source, referenceSource).then(result => {
+      if (!result) return;
+      setSelectedEntries(previous => new Map([...previous, ...result.entries]));
+      setSelection(current => current === selected ? { ...selected, sideSource: result.source } : current);
+    }).catch(() => {});
   };
   useLayoutEffect(() => { if (selection && selectionToolbar.current) setSelectionPosition(selectionMenuPosition(selection, selectionToolbar.current.getBoundingClientRect(), { width: innerWidth, height: innerHeight })); }, [selection]);
   useEffect(() => {
@@ -266,7 +274,7 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
         {loadLater && <button className="quiet-button history-more" disabled={loadingEarlier} onClick={loadLater}>{loadingEarlier ? t.loading : t.loadLater}</button>}
       </div>
     </div>
-    {selection && (onSelection || onReference) && createPortal(<div ref={selectionToolbar} className="selection-actions" style={{ position: 'fixed', bottom: 'auto', ...selectionPosition, maxWidth: 'calc(100vw - 16px)', flexWrap: 'wrap', zIndex: 60 }} role="toolbar" aria-label={t.selectionActions} onPointerDown={event => event.preventDefault()}>{(['quote', 'note', 'btw'] as const).filter(action => action === 'quote' || !!onSelection).map(action => <button key={action} onClick={() => { if (onSelection) onSelection(selection.text, action, selection.context); else if (action === 'quote') onReference?.(selection.context.references); setSelection(null); window.getSelection()?.removeAllRanges(); }}>{action === 'quote' ? t.quote : action === 'note' ? t.annotate : t.sideQuestion}</button>)}<button aria-label={t.closeSelectionActions} onClick={() => setSelection(null)}><X size={13} /></button></div>, document.body)}
+    {selection && (onSelection || onReference) && createPortal(<div ref={selectionToolbar} className="selection-actions" style={{ position: 'fixed', bottom: 'auto', ...selectionPosition, maxWidth: 'calc(100vw - 16px)', flexWrap: 'wrap', zIndex: 60 }} role="toolbar" aria-label={t.selectionActions} onPointerDown={event => event.preventDefault()}>{(['quote', 'note', 'btw'] as const).filter(action => action === 'quote' || !!onSelection && (action === 'note' || selection.sideSource)).map(action => <button key={action} onClick={() => { if (onSelection) onSelection(selection.text, action, action === 'btw' && selection.sideSource ? { ...selection.context, source: selection.sideSource } : selection.context); else if (action === 'quote') onReference?.(selection.context.references); setSelection(null); window.getSelection()?.removeAllRanges(); }}>{action === 'quote' ? t.quote : action === 'note' ? t.annotate : t.sideQuestion}</button>)}<button aria-label={t.closeSelectionActions} onClick={() => setSelection(null)}><X size={13} /></button></div>, document.body)}
     {showJump && <button className="jump-latest" title={t.jumpLatest} aria-label={t.jumpLatest} onClick={jumpLatest}><ArrowDown size={16} /></button>}
   </div>;
 }

@@ -1,17 +1,21 @@
 import type { BtwHistoryRecord, BtwHistoryTurn, BtwStatus } from '../generated/rpc-wire';
 import type { ComposerAttachment } from './attachments';
+import type { Json, Message } from './types';
 
 export type SideQuestionSource = { kind: 'whole' } | { kind: 'selection'; messageId: string; start: number; end: number; endMessageId?: string };
+export const isTransientSideQuestionMessage = (id: string) => /^msg-\d+$/.test(id);
 export interface SideQuestionThreadSummary { id: string; title: string; source: SideQuestionThread['source']; turns: number; unread: number; nativeIds: string[] }
 export interface SideQuestionRecord {
   id: string; nativeId?: string; runtimeId?: string; turnIndex?: number;
   question: string; quote: string; answer: string; status: BtwStatus; error?: string;
   attachments?: ComposerAttachment[]; warnings?: string[]; read?: boolean; createdAt: number; updatedAt: number;
+  toolMessages?: Message[]; metrics?: Json;
 }
 export interface SideQuestionThread {
   id: string; source: SideQuestionSource | { kind: 'saved' }; sourceQuote: string;
   records: SideQuestionRecord[]; quote: string; draft: string; attachments: ComposerAttachment[];
   nativeTopicId?: string; generation: number; createdAt: number; updatedAt: number;
+  runtimePath?: string; promotedPath?: string;
 }
 export interface SideQuestionState { version: 2; threads: SideQuestionThread[]; activeThreadId?: string; knownNativeTurns?: { id: string; turns: number }[] }
 export type SideQuestionPromptSource = SideQuestionThread['source'] & { sessionId?: string; sessionPath?: string; sessionTitle?: string };
@@ -46,7 +50,8 @@ function readRecords(value: unknown): SideQuestionRecord[] {
       turnIndex: Number.isSafeInteger(item.turnIndex) && item.turnIndex >= 0 ? item.turnIndex : 0,
       question: item.question, quote: typeof item.quote === 'string' ? item.quote : '', answer: typeof item.answer === 'string' ? item.answer : '',
       status: status === 'running' && !nativeId ? 'interrupted' as const : status, error: typeof item.error === 'string' ? item.error : undefined,
-      attachments: readAttachments(item.attachments), warnings: Array.isArray(item.warnings) ? item.warnings.filter((warning: unknown) => typeof warning === 'string') : [], read: item.read === true, createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0, updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : 0 }];
+      attachments: readAttachments(item.attachments), warnings: Array.isArray(item.warnings) ? item.warnings.filter((warning: unknown) => typeof warning === 'string') : [], read: item.read === true, createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0, updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+      toolMessages: Array.isArray(item.toolMessages) ? item.toolMessages.filter((value: Message) => typeof value?.id === 'string') : undefined, metrics: item.metrics && typeof item.metrics === 'object' ? item.metrics : undefined }];
   });
 }
 
@@ -68,6 +73,8 @@ export function readSideQuestions(value: unknown): SideQuestionState {
       return [{ id: item.id, source: readSource(item.source), sourceQuote: typeof item.sourceQuote === 'string' ? item.sourceQuote : '', records: readRecords(item.records),
         quote: typeof item.quote === 'string' ? item.quote : '', draft: typeof item.draft === 'string' ? item.draft : '', attachments: readAttachments(item.attachments),
         ...(typeof item.nativeTopicId === 'string' ? { nativeTopicId: item.nativeTopicId } : {}), generation: Number.isSafeInteger(item.generation) ? item.generation : 0,
+        ...(typeof item.runtimePath === 'string' ? { runtimePath: item.runtimePath } : {}),
+        ...(typeof item.promotedPath === 'string' ? { promotedPath: item.promotedPath } : {}),
         createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0, updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : 0 }];
     });
     const activeThreadId = threads.some(thread => thread.id === saved.activeThreadId) ? saved.activeThreadId : threads[0]?.id;

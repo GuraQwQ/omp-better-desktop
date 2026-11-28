@@ -127,6 +127,7 @@ fn set_preferences(root: &Path, patch: &Value) -> Result<Value, String> {
             "customAccent" if appearance::valid_accents(value) => {}
             "motion" if matches!(value.as_str(), Some("rich" | "normal" | "reduced")) => {}
             "showTurnNumber" | "notifyOnDone" | "asyncQuestions" if value.is_boolean() => {}
+            "sideQuestionTools" if matches!(value.as_str(), Some("none" | "read" | "all")) => {}
             "features"
                 if value.as_object().is_some_and(|values| {
                     values.iter().all(|(key, value)| {
@@ -447,6 +448,16 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
             text(&request, "id")?,
             request["command"].clone(),
         ),
+        "session.open_side" => {
+            let _guard = desktop.data_access.read().unwrap();
+            desktop.sessions.open_side(
+                app.clone(),
+                root,
+                Path::new(text(&request, "cwd")?),
+                Path::new(text(&request, "path")?),
+                text(&request, "tools")?,
+            )
+        }
         "swarm.control" => {
             let action = text(&request, "action")?;
             if !matches!(action, "status" | "disable" | "stop")
@@ -517,6 +528,7 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
             )
         }
         "system.open_url" => desktop_extras::open_url(text(&request, "url")?),
+        "system.open_html" => desktop_extras::open_html(text(&request, "path")?),
         "system.path_info" => desktop_extras::path_info(text(&request, "path")?),
         "system.reveal_path" => desktop_extras::reveal_path(text(&request, "path")?),
         other => Err(format!("Unknown desktop command: {other}")),

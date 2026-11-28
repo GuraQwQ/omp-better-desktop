@@ -1,16 +1,19 @@
 import { request, rpc } from './bridge';
+import { openSideRuntime, promoteSideRuntime, runSideTurn } from './side-question-runtime';
+import { messageText } from './session-state';
 import type { ComposerAttachment } from './attachments';
 import type { BtwHistoryRecord } from '../generated/rpc-wire';
-import type { DesktopEvent, Json, SessionView } from './types';
+import type { DesktopEvent, Json, Preferences, SessionView } from './types';
 import { sideQuestionStorage, type SideQuestionStorage } from './side-question-storage';
-import { applySideQuestionRecord, createSideQuestionThread, emptySideQuestions, latestNativeSideQuestionTurn, markSideQuestionThreadRead, mergeSideQuestionHistory, rememberSideQuestionNativeTurns, sideQuestionPrompt, sideQuestionSourceKey, type SideQuestionRecord, type SideQuestionSource, type SideQuestionState, type SideQuestionThread } from './side-questions';
+import { applySideQuestionRecord, createSideQuestionThread, emptySideQuestions, isTransientSideQuestionMessage, latestNativeSideQuestionTurn, markSideQuestionThreadRead, mergeSideQuestionHistory, rememberSideQuestionNativeTurns, sideQuestionSourceKey, type SideQuestionRecord, type SideQuestionSource, type SideQuestionState, type SideQuestionThread } from './side-questions';
 
 type Fields = Pick<SideQuestionThread, 'draft' | 'quote' | 'attachments'>;
 type Edits = Record<keyof Fields, number> & { cleared?: boolean; source?: boolean };
 type Cancel = (recordId?: string, runtimeId?: string) => Promise<Json>;
 interface Context {
   session?: SessionView;
-  send: (question: string, recordId?: string, images?: { type: 'image'; data: string; mimeType: string }[]) => Promise<Json>;
+  openMain: () => Promise<SessionView>;
+  preferences: Preferences;
   cancel: Cancel;
 }
 interface Pending {
@@ -20,6 +23,7 @@ interface Pending {
 interface Snapshot {
   state: SideQuestionState; ready: boolean; busy: boolean; preparing: boolean; cancelling: boolean;
   error: string; loadError: string;
+  runtime?: SessionView;
   cancelFailure: { message: string; recordId?: string; runtimeId: string } | null;
   saveStatus: ReturnType<SideQuestionStorage['status']>;
 }
@@ -72,9 +76,13 @@ export class SideQuestionSession {
     for (const key of Object.keys(fields) as (keyof Fields)[]) this.versions(id)[key]++;
     this.incomingThread = id; this.patch(id, thread => ({ ...thread, ...fields }));
   }
-  activate(source: SideQuestionSource, quote = '', inject = false) {
+  activate(source: SideQuestionSource, quote = '', inject = false, reselectId?: string) {
     const state = this.snapshot.state, key = sideQuestionSourceKey(source);
-    const id = state.threads.find(thread => sideQuestionSourceKey(thread.source) === key)?.id ?? key;
+    const existing = state.threads.find(thread => sideQuestionSourceKey(thread.source) === key);
+    const migrated = source.kind === 'selection' && reselectId ? state.threads.find(thread => thread.id === reselectId && thread.source.kind === 'selection'
+      && [thread.source.messageId, thread.source.endMessageId].some(id => id && isTransientSideQuestionMessage(id))) : undefined;
+    const id = migrated?.id ?? existing?.id ?? key;
+    if (migrated) this.patch(id, thread => ({ ...thread, source }));
     if (!state.threads.some(thread => thread.id === id)) this.update({ ...state, threads: [...state.threads, createSideQuestionThread(source, quote)], activeThreadId: id });
     if (inject) { this.versions(id).quote++; this.versions(id).source = true; this.patch(id, thread => ({ ...thread, quote, sourceQuote: quote })); }
     this.select(id);
@@ -86,8 +94,10 @@ export class SideQuestionSession {
     if (this.pending && this.pending.threadId !== id && !this.pending.cancelRequested) void this.cancel(this.pending);
   }
   selectAction(action: string, threadId?: string, source?: SideQuestionSource, quote = '') {
-    if (this.action === action || threadId && !this.snapshot.ready) return;
-    if (threadId) this.select(threadId); else if (source || quote) this.activate(source ?? { kind: 'whole' }, quote, true); else return;
+    if (this.action === action || (threadId || source?.kind === 'selection') && !this.snapshot.ready) return;
+    if (source?.kind === 'selection') this.activate(source, quote, true, threadId);
+    else if (threadId) this.select(threadId);
+    else this.activate({ kind: 'whole' }, quote, !!quote);
     this.action = action;
   }
   markRead(id: string) { this.patch(id, markSideQuestionThreadRead); }
@@ -168,7 +178,7 @@ export class SideQuestionSession {
   }
   cancelPreparation = () => { if (this.preparation) { this.preparation = undefined; this.publish({ preparing: false, busy: !!this.pending }); } };
   async ask() {
-    if (!this.snapshot.ready || this.pending || this.preparation || !this.context) return;
+    if (!this.snapshot.ready || this.snapshot.busy || !this.context) return;
     const thread = this.current, context = this.context;
     if (!thread.draft.trim()) return;
     if (this.snapshot.state.threads.some(item => item.records.some(record => record.status === 'running'))) { await this.refresh(); return; }
@@ -176,32 +186,74 @@ export class SideQuestionSession {
     const preparation = { threadId: thread.id }; this.preparation = preparation; this.publish({ busy: true, preparing: true, error: '' });
     let payload: Awaited<ReturnType<typeof backend.prepare>>;
     try {
-      payload = await this.transport.prepare({ message: sideQuestionPrompt(thread.nativeTopicId ? [] : thread.records, thread.quote, thread.draft, id, { ...thread.source, sessionId: context.session?.id, sessionPath: context.session?.path, sessionTitle: context.session?.title }), attachments: [...(thread.nativeTopicId ? [] : thread.records.flatMap(record => record.attachments ?? [])), ...thread.attachments] });
+      const text = thread.quote ? `旁问材料：\n${thread.quote}\n\n${thread.draft}` : thread.draft;
+      payload = await this.transport.prepare({ message: text, attachments: thread.attachments });
     } catch (error) { if (this.preparation === preparation) { this.publish({ error: message(error) }); this.cancelPreparation(); } return; }
     if (this.preparation !== preparation || this.current.id !== thread.id || this.current.generation !== thread.generation) {
       if (this.preparation === preparation) this.cancelPreparation();
       return;
     }
     this.preparation = undefined;
-    const job: Pending = { id, threadId: thread.id, generation: thread.generation, versions, prompt: payload.message.trim(), nativeId: thread.nativeTopicId, runtimeId: context.session?.historyOnly ? undefined : context.session?.id, turnIndex: thread.nativeTopicId ? thread.records.filter(record => record.nativeId === thread.nativeTopicId).length : 0, acknowledged: false, terminal: false, cancelRequested: false, cancel: context.cancel };
+    const job: Pending = { id, threadId: thread.id, generation: thread.generation, versions, prompt: payload.message.trim(), turnIndex: 0, acknowledged: false, terminal: false, cancelRequested: false, cancel: async (_record, runtimeId) => {
+      if (!runtimeId) return { cancelled: false };
+      await rpc(runtimeId, 'abort');
+      return { cancelled: true };
+    } };
     this.pending = job; this.publish({ preparing: false });
     this.patch(thread.id, item => ({ ...item, records: [...item.records, { id, nativeId: job.nativeId, runtimeId: job.runtimeId, turnIndex: job.turnIndex, question: thread.draft, quote: thread.quote, attachments: thread.attachments, warnings: payload.warnings ?? [], answer: '', status: 'running', createdAt: now, updatedAt: now }], updatedAt: now }));
     try {
-      const result = await context.send(job.prompt, thread.nativeTopicId, payload.images), record = result.record as BtwHistoryRecord | undefined;
-      if (job.terminal && this.pending !== job) return;
-      if (!record?.id) throw new Error('旁问未返回记录，请重试。 / No side-question record was returned. Retry.');
-      job.nativeId = record.id; job.runtimeId = typeof result.desktopSessionId === 'string' ? result.desktopSessionId : job.runtimeId; job.acknowledged = true;
-      this.accept(record, job.runtimeId);
+      const main = await context.openMain();
+      const opened = await openSideRuntime(main, thread, context.preferences.sideQuestionTools ?? 'none');
+      job.runtimeId = opened.id;
+      this.patch(thread.id, item => item.generation === job.generation ? { ...item, runtimePath: opened.path, promotedPath: undefined } : item);
+      if (job.cancelRequested) { await this.cancel(job); return; }
+      const initial: SessionView = { ...opened, title: main.title, status: 'ready', pending: [], messages: [] };
+      const update = (view: SessionView, event?: Json) => {
+        if (this.pending !== job || job.terminal) return;
+        this.publish({ runtime: view });
+        if (event?.type === 'rate') this.patch(thread.id, item => ({ ...item, records: item.records.map(record => record.id === id ? { ...record, metrics: { ...record.metrics, tokensPerSecond: event.tokensPerSecond } } : record) }));
+      };
+      const { current, result, stats } = await runSideTurn(initial, job.prompt, payload.images, context.preferences, update);
+      if (this.pending !== job || job.terminal) return;
+      const status = job.cancelRequested || result.status === 'aborted' ? 'cancelled' : result.status === 'completed' ? 'complete' : 'error';
+      const failure = (result as Json).error;
+      const error = typeof failure === 'string' ? failure : failure?.message;
+      const assistants = current.messages.filter(value => value.role === 'assistant');
+      const answer = assistants.map(messageText).filter(Boolean).join('\n\n');
+      const metrics: Json = { contextUsage: stats?.contextUsage ?? initial.state.contextUsage };
+      for (const { usage } of assistants) if (usage) {
+        for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens']) metrics[field] = (metrics[field] ?? 0) + (usage[field] ?? 0);
+      }
+      const toolMessages = current.messages.filter(value => value.role === 'toolResult' || Array.isArray(value.content) && value.content.some(block => block?.type === 'toolCall'));
       this.patch(thread.id, item => {
-        const accepted = item.records.find(record => record.id === id), edit = this.versions(thread.id);
-        return item.generation === job.generation && accepted && ['running', 'complete'].includes(accepted.status) ? { ...item, draft: edit.draft === versions.draft ? '' : item.draft, quote: edit.quote === versions.quote ? '' : item.quote, attachments: edit.attachments === versions.attachments ? [] : item.attachments } : item;
+        const edits = this.versions(thread.id);
+        return { ...item, records: item.records.map(record => record.id === id ? { ...record, answer, status, error, toolMessages, metrics: { ...record.metrics, ...metrics }, updatedAt: Date.now() } : record),
+          ...(status === 'complete' && item.generation === job.generation ? { draft: edits.draft === versions.draft ? '' : item.draft, quote: edits.quote === versions.quote ? '' : item.quote, attachments: edits.attachments === versions.attachments ? [] : item.attachments } : {}) };
       });
-      if (job.cancelRequested && !job.terminal) await this.cancel(job);
-      if (job.terminal) this.finish(job);
     } catch (error) {
       if (job.terminal && this.pending !== job) return;
       this.patch(thread.id, item => ({ ...item, nativeTopicId: undefined, records: item.records.map(record => record.id === id ? { ...record, status: job.cancelRequested ? 'cancelled' : 'error', error: job.cancelRequested ? undefined : message(error), updatedAt: Date.now() } : record) }));
-      if (!job.cancelRequested) this.publish({ error: message(error) }); this.finish(job);
+      if (!job.cancelRequested) this.publish({ error: message(error) });
+    } finally {
+      if (job.runtimeId) await request('session.close', { id: job.runtimeId }).catch(() => {});
+      this.publish({ runtime: undefined });
+      this.finish(job);
+    }
+  }
+  async promote() {
+    const current = this.current, context = this.context;
+    if (!context || this.snapshot.busy || !current.records.some(record => record.status === 'complete')) return;
+    this.publish({ busy: true });
+    try {
+      const main = await context.openMain();
+      if (current.promotedPath) return { id: '', path: current.promotedPath, cwd: main.cwd };
+      const result = await promoteSideRuntime(main, current, context.preferences.sideQuestionTools ?? 'none');
+      this.patch(current.id, item => item.generation === current.generation ? { ...item, promotedPath: result.path } : item);
+      await this.flush();
+      return result;
+    } finally {
+      this.publish({ busy: false });
+      this.releaseIdle();
     }
   }
   private failedCancel(error: unknown, recordId: string | undefined, runtimeId: string, cancel: Cancel) {
@@ -242,14 +294,14 @@ export class SideQuestionSession {
     const thread = this.snapshot.state.threads.find(thread => thread.id === id) ?? this.current;
     if (this.preparation?.threadId === id) this.cancelPreparation();
     const edit = this.versions(id); edit.draft++; edit.quote++; edit.attachments++; edit.cleared = true;
-    this.patch(id, thread => ({ ...thread, records: [], draft: '', quote: '', attachments: [], nativeTopicId: undefined, generation: thread.generation + 1, updatedAt: Date.now() }));
+    this.patch(id, thread => ({ ...thread, records: [], draft: '', quote: '', attachments: [], nativeTopicId: undefined, runtimePath: undefined, promotedPath: undefined, generation: thread.generation + 1, updatedAt: Date.now() }));
     this.publish({ error: '' }); void this.flush();
     if (this.pending?.threadId === id) void this.cancel(this.pending);
     else thread.records.filter(record => record.status === 'running').forEach(record => { void this.cancelRecord(record); });
   }
   remove(threadId: string, recordId: string) {
     if (this.preparation?.threadId === threadId) this.cancelPreparation();
-    this.patch(threadId, thread => ({ ...thread, records: thread.records.filter(record => record.id !== recordId), nativeTopicId: undefined, generation: thread.generation + 1 }));
+    this.patch(threadId, thread => ({ ...thread, records: thread.records.filter(record => record.id !== recordId), nativeTopicId: undefined, runtimePath: undefined, promotedPath: undefined, generation: thread.generation + 1 }));
   }
   addAttachments(id: string, generation: number, items: ComposerAttachment[]) {
     const thread = this.snapshot.state.threads.find(thread => thread.id === id);
@@ -258,7 +310,7 @@ export class SideQuestionSession {
   private releaseIdle() {
     // StrictMode 会同步清理再挂载，下一微任务确认仍空闲后才释放订阅。
     queueMicrotask(() => {
-      if (!this.release || this.context || this.pending || this.preparation || this.loading || this.listeners.size || this.snapshot.cancelFailure || this.storage.status(this.key).dirty) return;
+      if (!this.release || this.context || this.snapshot.busy || this.loading || this.listeners.size || this.snapshot.cancelFailure || this.storage.status(this.key).dirty) return;
       this.unsubscribe(); this.release(this.action); this.release = undefined;
     });
   }

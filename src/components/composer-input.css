@@ -17,3 +17,4 @@
 .slash-completion-copy { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }
 .slash-completion-copy strong { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13px; font-weight: var(--weight-strong); }
 .slash-completion-copy small { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--secondary); font-size: 12px; }
+.composer-edit-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; }

@@ -66,6 +66,7 @@ export const GENUI_FEATURES = {
   showSource: { label: '显示源码查看按钮', labelEn: 'Show source viewer button', enabled: false, hint: '在界面下方留白显示小图标，原位展开源码。', hintEn: 'Show a small icon below the interface to expand its source.' },
   showFrame: { label: '显示类型外框', labelEn: 'Show interface frame', enabled: true, hint: '在界面外显示类型名和边框。', hintEn: 'Show the interface type and surrounding frame.' },
   visualEnhancements: { label: '渐变和交互动效', labelEn: 'Gradients and interaction motion', enabled: false, hint: '预填渐变、展开过渡和按钮反馈，HTML 可覆盖样式。', hintEn: 'Provide gradients, reveal transitions, and button feedback. HTML can override the styles.' },
+  sideQuestions: { label: '允许旁问使用', labelEn: 'Allow in side questions', enabled: false, hint: '旁问也可生成和显示交互界面。', hintEn: 'Generate and show interactive interfaces in side questions.' },
 } as const;
 export type GenUIFeature = keyof typeof GENUI_FEATURES;
 export const GENUI_CAPABILITIES = [
@@ -96,7 +97,7 @@ export function normalizeGenUIConfiguration(value?: unknown): GenUIConfiguration
 export const genUIConfigurationKey = (configuration: unknown) => JSON.stringify(normalizeGenUIConfiguration(configuration));
 export function genUIRuntimeConfigurationKey(configuration: unknown): string {
   const config = normalizeGenUIConfiguration(configuration);
-  const { showSource, showFrame, visualEnhancements, ...features } = config.features;
+  const { showSource, showFrame, visualEnhancements, sideQuestions, ...features } = config.features;
   return JSON.stringify({ enabled: config.enabled, components: config.components, features, capabilities: config.capabilities });
 }
 export function exposedGenUIFields(component: GenUIComponent, config: GenUIConfiguration): GenUIField[] {

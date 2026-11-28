@@ -22,6 +22,23 @@ pub fn open_url(value: &str) -> Result<Value, String> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("请输入 HTTP 或 HTTPS 网址。".into());
     }
+    open_web_target(&url)
+}
+
+pub fn open_html(value: &str) -> Result<Value, String> {
+    let path = Path::new(value);
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    if !path.is_absolute()
+        || !path.is_file()
+        || !(extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm"))
+    {
+        return Err("请选择现有的 HTML 文件。 / Choose an existing HTML file.".into());
+    }
+    let url = tauri::Url::from_file_path(path).map_err(|_| "无法打开该 HTML 文件。")?;
+    open_web_target(&url)
+}
+
+fn open_web_target(url: &tauri::Url) -> Result<Value, String> {
     #[cfg(windows)]
     platform::hidden(
         std::process::Command::new("rundll32.exe")
