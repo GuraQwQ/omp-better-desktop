@@ -1,6 +1,7 @@
 mod appearance;
 mod attachments;
 mod bootstrap;
+mod browse;
 mod browser_login;
 mod community;
 mod desktop_extras;
@@ -263,7 +264,10 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
         }
         "community.install" => {
             let _shared = desktop.data_access.read().unwrap();
-            let launch = launch::resolve(root, Path::new(text(&request, "cwd")?))?;
+            let launch = match request["sessionId"].as_str() {
+                Some(id) => desktop.sessions.launch_profile(id)?,
+                None => launch::resolve(root, Path::new(text(&request, "cwd")?))?,
+            };
             let profile = launch
                 .arguments
                 .iter()
@@ -275,6 +279,19 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
                 text(&request, "format")?,
                 profile,
             )
+        }
+        "browse.status" | "browse.pair" => {
+            let _shared = desktop.data_access.read().unwrap();
+            let cwd = Path::new(text(&request, "cwd")?);
+            let launch = match request["sessionId"].as_str() {
+                Some(id) => desktop.sessions.launch_profile(id)?,
+                None => launch::resolve(root, cwd)?,
+            };
+            if request["type"] == "browse.pair" {
+                browse::pair(root, cwd, &launch)
+            } else {
+                browse::status(root, &launch)
+            }
         }
         "runtime.install" | "runtime.rollback" | "runtime.clean" | "data.import"
         | "data.takeover" => {

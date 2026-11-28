@@ -163,12 +163,48 @@ async function installCodegraph(root, runtime) {
   return result;
 }
 
+
+// 选择官方 Windows x64 baseline 以覆盖不支持 AVX2 的桌面电脑。
+// 固定版本与发行清单的 SHA-256，升级由桌面维护者验证命令和配对后更新。
+const browseRelease = {
+  version: "0.1.5",
+  sha256: "dd07e1062804a0a2e3a4be9fed81839de3ec304fce059f587fc10e8ae06d79bc",
+  executableHash: "6a7a837f8ebd0d516ffc22aeb3a566048b37da8ca167b415d72f6892eb7fdb13",
+  url: "https://anoma.ly/release/browse/files/dd07e1062804a0a2e3a4be9fed81839de3ec304fce059f587fc10e8ae06d79bc/opencode-browse-windows-x64-baseline-0.1.5.tgz",
+};
+const sha256 = bytes => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+async function installBrowse(root) {
+  if (process.platform !== "win32" || process.arch !== "x64") throw Error("Browse 当前支持 Windows x64。");
+  const directory = path.join(root, "community/browse");
+  const command = path.join(directory, "browse.exe"), license = path.join(directory, "LICENSE");
+  const complete = await exists(command) && await exists(license)
+    && sha256(await Bun.file(command).bytes()) === browseRelease.executableHash;
+  if (!complete) {
+    const archive = await (await download(browseRelease.url)).arrayBuffer();
+    if (sha256(archive) !== browseRelease.sha256) throw Error("Browse 安装包与官方发行清单的 SHA-256 不符，请重试。");
+    const files = await new Bun.Archive(archive).files();
+    const executable = files.get("package/bin/browse.exe"), copy = files.get("package/LICENSE");
+    if (!executable || !copy) throw Error("Browse 安装包缺少程序或许可证。");
+    const bytes = await executable.bytes();
+    if (sha256(bytes) !== browseRelease.executableHash) throw Error("Browse 程序校验失败。");
+    await atomicWrite(license, await copy.bytes());
+    await atomicWrite(command, bytes);
+  }
+  return { name: "browse", version: browseRelease.version, installed: true, config: {
+    type: "stdio", command, args: ["mcp"], env: {
+      OPENCODE_BROWSER_HOME: path.join(directory, "state"),
+      OPENCODE_BROWSER_AUTO_UPDATE: "off",
+      OPENCODE_BROWSER_PORT: "19995",
+    },
+  } };
+}
 export async function installCommunity({ root, runtime = process.execPath, id, format }) {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw Error('社区安装数据目录必须是绝对路径。');
   if (process.platform === 'win32' && /^C:\\$/i.test(path.parse(root).root)) throw Error('请先选择非 C 盘的数据目录，再安装社区能力。');
   if (format === 'plugin' && Object.hasOwn(plugins, id)) return installPlugin(root, runtime, id);
   if (id === 'grill-me' && format === 'skill') return { paths: [path.join(await installMattSource(root, false), 'skills/grilling/SKILL.md')], installed: true };
   if (id === 'codegraph' && format === 'mcp') return installCodegraph(root, runtime);
+  if (id === 'browse' && format === 'mcp') return installBrowse(root);
   throw Error('未知的社区能力或安装格式。');
 }
 

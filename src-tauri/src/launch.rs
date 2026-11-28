@@ -18,6 +18,7 @@ pub struct LaunchProfile {
     pub plan_yolo: bool,
 }
 
+#[derive(Clone)]
 pub struct ResolvedLaunch {
     pub arguments: Vec<String>,
     pub agent_dir: PathBuf,

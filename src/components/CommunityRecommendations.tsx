@@ -9,7 +9,7 @@ import MotionPresence from './MotionPresence';
 import './select.css';
 import './community-recommendations.css';
 
-export default function CommunityRecommendations({ resource, sessionId, cwd, language, disabled, onInstalled }: { resource: string; sessionId: string; cwd: string; language: Language; disabled?: boolean; onInstalled: () => Promise<void> }) {
+export default function CommunityRecommendations({ resource, sessionId, cwd, language, disabled, onInstalled }: { resource: string; sessionId: string; cwd: string; language: Language; disabled?: boolean; onInstalled: (restartRequired: boolean) => Promise<void> }) {
   const zh = language === 'zh';
   const format: CommunityFormat = resource === 'mcp' ? 'mcp' : resource === 'plugins' ? 'plugin' : 'skill';
   const entries = communityEntries.filter(entry => entry.formats.includes(format));
@@ -39,9 +39,9 @@ export default function CommunityRecommendations({ resource, sessionId, cwd, lan
     if (pending.current) return;
     pending.current = true; setBusy(`${entry.id}:${selected}`); setError(''); setNotice('');
     try {
-      await installCommunity(entry, selected, sessionId, cwd);
-      await onInstalled();
-      if (active.current) setNotice(zh ? `${entry.name} 已安装，重新连接会话后生效。` : `${entry.name} installed. Reconnect the session to apply.`);
+      const restartRequired = await installCommunity(entry, selected, sessionId, cwd);
+      await onInstalled(restartRequired);
+      if (active.current) setNotice(zh ? `${entry.name} 已安装。` : `${entry.name} installed.`);
     } catch (value) { if (active.current) setError(localizeError(value instanceof Error ? value.message : String(value), language)); }
     finally { pending.current = false; if (active.current) setBusy(''); }
   };

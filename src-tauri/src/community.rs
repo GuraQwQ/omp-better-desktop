@@ -10,7 +10,7 @@ use std::{
 pub fn install(root: &Path, id: &str, format: &str, profile: &str) -> Result<Value, String> {
     if !matches!(
         (id, format),
-        ("ponytail", "plugin") | ("grill-me", "skill" | "plugin") | ("codegraph", "mcp")
+        ("ponytail", "plugin") | ("grill-me", "skill" | "plugin") | ("codegraph" | "browse", "mcp")
     ) {
         return Err("未知的社区能力或安装格式。".into());
     }

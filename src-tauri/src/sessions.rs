@@ -202,6 +202,15 @@ impl Sessions {
         self.sessions.lock().unwrap().is_empty() && self.terminals.lock().unwrap().is_empty()
     }
 
+    pub fn launch_profile(&self, id: &str) -> Result<crate::launch::ResolvedLaunch, String> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|session| session.launch.clone())
+            .ok_or_else(|| "会话已关闭，请重新连接。".into())
+    }
+
     pub fn open(
         &self,
         app: AppHandle,

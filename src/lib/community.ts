@@ -16,8 +16,8 @@ export const communityEntries: CommunityEntry[] = [
   { id: 'codegraph', name: 'CodeGraph', repository: 'https://github.com/colbymchenry/codegraph', formats: ['mcp'], description: ['通过代码关系图定位符号与调用链。安装后在项目中创建索引。', 'Find symbols and call paths through a code graph. Create an index in your project after installation.'] },
 ];
 
-export async function installCommunity(entry: CommunityEntry, format: CommunityFormat, sessionId: string, cwd: string): Promise<void> {
-  const result = await request('community.install', { id: entry.id, format, cwd });
+export async function installCommunity(entry: CommunityEntry, format: CommunityFormat, sessionId: string, cwd: string): Promise<boolean> {
+  const result = await request('community.install', { id: entry.id, format, cwd, sessionId });
   if (format === 'skill') {
     if (!result.paths?.length) throw Error('安装未返回技能文件，请重试。');
     const found = await manage<{ items: { id: string; kind: string; path: string }[] }>(sessionId, 'imports', 'discover', { sources: [], paths: result.paths });
@@ -25,17 +25,14 @@ export async function installCommunity(entry: CommunityEntry, format: CommunityF
     if (items.length !== result.paths.length) throw Error('技能文件尚未准备完整，请重试。');
     await manage(sessionId, 'imports', 'install', { items });
     for (const item of items) await manage(sessionId, 'imports', 'enable', { id: item.id });
+    return false;
   } else if (format === 'plugin') {
     if (!result.installed) throw Error('插件尚未安装完成，请重试。');
+    return true;
   } else {
     if (!result.config) throw Error('安装未返回 MCP 配置，请重试。');
-    const current = await manage<{ items: { name: string; command?: string; args?: string[] }[] }>(sessionId, 'mcp', 'list');
-    const existing = current.items.find(item => item.name === 'codegraph');
-    if (existing) {
-      if (existing.command !== result.config.command || JSON.stringify(existing.args) !== JSON.stringify(result.config.args)) throw Error('已有同名 CodeGraph 配置，请先在 MCP 列表中核对或重命名。');
-      await manage(sessionId, 'mcp', 'enable', { id: 'codegraph' });
-      return;
-    }
-    await manage(sessionId, 'mcp', 'add', { name: 'codegraph', scope: 'user', config: result.config });
+    await manage(sessionId, 'mcp', 'install', { name: entry.id, scope: 'user', config: result.config });
+    const connected = await manage(sessionId, 'mcp', 'reconnect', { id: entry.id });
+    return connected.restartRequired === true;
   }
 }

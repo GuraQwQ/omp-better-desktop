@@ -398,7 +398,7 @@ export default function App() {
     const sourceDraftRevision = sourceDraft.revision;
     source ??= Object.values(lifecycle.current).find(value => drafts.current[value.id] === sourceDraft);
     const value = await lifecycle.prepare({ source, cwd: targetCwd, title: t.newTitle, visible: forPrompt, restart,
-      canReuse: candidate => !drafts.current[candidate.id]?.text.trim() && !drafts.current[candidate.id]?.attachments.length && !drafts.current[candidate.id]?.references.length });
+      canReuse: candidate => !restart && !drafts.current[candidate.id]?.text.trim() && !drafts.current[candidate.id]?.attachments.length && !drafts.current[candidate.id]?.references.length });
     if (value.id !== source?.id) {
       // 草稿留在界面；连接替换只迁移仍归属于该请求的输入。
       const earlyDraft = drafts.current[value.id];
@@ -415,11 +415,27 @@ export default function App() {
     const revision = selectionRevision.current;
     return lifecycle.run(() => prepareSession(false, { source: lifecycle.current[activeIdRef.current], cwd, draftKey: activeIdRef.current || `new:${sessionPathKey(cwd)}`, revision }));
   };
-  const openConfigurationSession = () => lifecycle.run(() => prepareSession(false, { source: configurationSession, cwd, draftKey: `configuration:${sessionPathKey(cwd)}`, revision: selectionRevision.current, background: true }));
-  const reconnectSettingsSession = (forConfiguration = false) => {
-    const target: SessionTarget = { source: forConfiguration ? configurationSession : lifecycle.current[activeIdRef.current], cwd, draftKey: forConfiguration ? `configuration:${sessionPathKey(cwd)}` : activeIdRef.current || `new:${sessionPathKey(cwd)}`, revision: selectionRevision.current, background: forConfiguration };
-    return lifecycle.run(async () => { await prepareSession(false, target, true); });
-  };
+  const openConfigurationSession = () => lifecycle.run(() => {
+    const source = lifecycle.configuration(lifecycle.current[activeIdRef.current], cwd);
+    return prepareSession(false, { source, cwd, draftKey: `configuration:${sessionPathKey(cwd)}`, revision: selectionRevision.current, background: true });
+  });
+  const reconnectSettingsSession = (forConfiguration = false) => lifecycle.run(async () => {
+    const active = lifecycle.current[activeIdRef.current];
+  const ensureSideQuestionSession = () => lifecycle.run(async () => {
+    const existing = lifecycle.current[activeIdRef.current];
+    if (existing && !existing.historyOnly && !lifecycle.isReleased(existing.id)) return existing;
+    const value = await lifecycle.prepare({ source: existing, cwd, title: t.newTitle, visible: false, canReuse: () => false });
+    if (!activeIdRef.current || activeIdRef.current === existing?.id) replaceActiveId(value.id);
+    return value;
+  });
+    const source = forConfiguration ? lifecycle.configuration(active, cwd) : active;
+    if (isSessionRunning(source) || source?.pending.length || source?.state.btwRecords?.some((record: Json) => (record.followUps?.at(-1) ?? record).status === 'running')) {
+      throw Error(bootstrap.preferences.language === 'zh' ? '请在当前会话运行完成后重新连接。' : 'Reconnect after the current session finishes running.');
+    }
+    const background = forConfiguration && (!source || source.id !== active?.id);
+    const draftKey = background ? `configuration:${sessionPathKey(cwd)}` : activeIdRef.current || `new:${sessionPathKey(cwd)}`;
+    await prepareSession(false, { source, cwd, draftKey, revision: selectionRevision.current, background }, true);
+  });
   const loadSlashCommands = async () => {
     if (!cwd || !bootstrap.runtime) return;
     try {
@@ -750,7 +766,7 @@ export default function App() {
           </div>
         </WindowSlot>
         {error && <div className="error-banner" role="alert"><CircleHelp size={16} /><span>{localizeError(error, bootstrap.preferences.language)}</span><button className="icon-button" title={t.dismiss} onClick={() => setError('')}><X size={15} /></button></div>}
-        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={setDesktopTab} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={openSession} onSideQuestion={askSideQuestion} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector onTab={setInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
+        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={openDesktop} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={desktopTab === 'side-questions' ? ensureSideQuestionSession : openSession} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector onTab={setInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
           {transcript ?? <div className="welcome">
             <div className="welcome-content">
               <svg className="welcome-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">

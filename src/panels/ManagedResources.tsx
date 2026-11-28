@@ -11,12 +11,12 @@ import { agentModelOptions, keyValueLines, lineValues, manage, settingInput, typ
 import type { Json, Language } from '../lib/types';
 import './managed-resources.css';
 
-interface Props { resource: string; sessionId: string; cwd: string; language: Language; onError: (error: unknown) => void }
+interface Props { resource: string; sessionId: string; cwd: string; language: Language; onError: (error: unknown) => void; reconnectSession?: () => Promise<void> }
 type Words = ReturnType<typeof words>;
 const words = (language: Language) => language === 'zh' ? {
   language: 'zh' as const,
   refresh: '刷新', add: '添加', create: '创建', save: '保存', cancel: '取消', close: '收起', edit: '编辑', remove: '删除', confirmRemove: '确认删除',
-  search: '搜索名称或来源…', loading: '正在读取…', empty: '暂无条目', noMatches: '没有匹配的条目', working: '正在处理…', done: '已完成', retry: '重试', nextSession: '重新连接会话后生效。',
+  search: '搜索名称或来源…', loading: '正在读取…', empty: '暂无条目', noMatches: '没有匹配的条目', working: '正在处理…', done: '已完成', retry: '重试', nextSession: '重新连接会话后生效。', reconnectSession: '重新连接会话',
   enabled: '已启用', disabled: '已停用', enable: '启用', disable: '停用', details: '详情', preview: '内容', advanced: '高级设置', name: '名称', description: '说明',
   scope: '保存位置', user: '用户', project: '当前项目', source: '来源', managed: 'OMP 托管', test: '测试连接', reconnect: '重连', reauth: '重新授权',
   transport: '连接方式', command: '命令', args: '参数，每行一个', env: '环境变量', headers: '请求头', keyValue: '名称=值，每行一项', url: '地址',
@@ -30,7 +30,7 @@ const words = (language: Language) => language === 'zh' ? {
 } : {
   language: 'en' as const,
   refresh: 'Refresh', add: 'Add', create: 'Create', save: 'Save', cancel: 'Cancel', close: 'Collapse', edit: 'Edit', remove: 'Delete', confirmRemove: 'Confirm delete',
-  search: 'Search name or source…', loading: 'Loading…', empty: 'No items yet', noMatches: 'No matching items', working: 'Working…', done: 'Done', retry: 'Retry', nextSession: 'Reconnect the session to apply.',
+  search: 'Search name or source…', loading: 'Loading…', empty: 'No items yet', noMatches: 'No matching items', working: 'Working…', done: 'Done', retry: 'Retry', nextSession: 'Reconnect the session to apply.', reconnectSession: 'Reconnect session',
   enabled: 'Enabled', disabled: 'Disabled', enable: 'Enable', disable: 'Disable', details: 'Details', preview: 'Content', advanced: 'Advanced settings', name: 'Name', description: 'Description',
   scope: 'Save to', user: 'User', project: 'Current project', source: 'Source', managed: 'Managed by OMP', test: 'Test connection', reconnect: 'Reconnect', reauth: 'Reauthorize',
   transport: 'Transport', command: 'Command', args: 'Arguments, one per line', env: 'Environment variables', headers: 'Headers', keyValue: 'name=value, one per line', url: 'URL',
@@ -43,12 +43,13 @@ const words = (language: Language) => language === 'zh' ? {
   compat: 'Compatibility mode', hooks: 'Hooks', commands: 'Custom commands', templates: 'Prompt templates', memory: 'Memory', optional: 'Optional', invalid: 'Check the input.',
 };
 
-function useManager({ resource, sessionId, language, onError }: Props, listArgs: Json = {}) {
+function useManager({ resource, sessionId, language, onError, reconnectSession }: Props, listArgs: Json = {}) {
   const [items, setItems] = useState<ManagedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [restartRequired, setRestartRequired] = useState(false);
   const [version, setVersion] = useState(0);
   const active = useRef(true);
   const pending = useRef(false);
@@ -78,14 +79,23 @@ function useManager({ resource, sessionId, language, onError }: Props, listArgs:
       const result = await manage(sessionId, targetResource, action, args);
       if (!active.current) return;
       const message = result.message ? localizeNativeText(result.message, language) : action === 'test' ? JSON.stringify(result, null, 2) : words(language).done;
-      setNotice(result.restartRequired ? `${message} ${words(language).nextSession}` : message);
+      setNotice(message);
+      if (result.restartRequired) setRestartRequired(true);
       if (refresh) await load();
       return result;
     } catch (error) { fail(error); }
     finally { pending.current = false; if (active.current) setBusy(false); }
   };
+  const installed = async (restart: boolean) => { if (restart) setRestartRequired(true); await load(); };
+  const reconnect = reconnectSession && (async () => {
+    if (pending.current) return;
+    pending.current = true; setBusy(true); setError('');
+    try { await reconnectSession(); if (active.current) { setRestartRequired(false); await load(); } }
+    catch (error) { fail(error); }
+    finally { pending.current = false; if (active.current) setBusy(false); }
+  });
   const detail = async (id: string, args: Json = {}) => (await manage<{ item: ManagedItem }>(sessionId, resource, 'detail', { id, ...args })).item;
-  return { items, loading, busy, error, notice, version, load, run, detail, fail };
+  return { items, loading, busy, error, notice, restartRequired, version, load, installed, reconnect, run, detail, fail };
 }
 type Manager = ReturnType<typeof useManager>;
 
@@ -105,10 +115,11 @@ function ManagementPage(props: Props) {
 
 function Page({ manager, title, hint, text, children, add, query, setQuery, community }: { manager: Manager; title: string; hint?: string; text: Words; children: ReactNode; add?: ReactNode; query?: string; setQuery?: (value: string) => void; community?: Props }) {
   return <section className="managed-resources" aria-label={title} aria-busy={manager.loading || manager.busy}>
-    <header className="managed-header"><div><h2>{title}</h2>{hint && <p>{hint}</p>}</div><div className="managed-header-actions">{community && <CommunityRecommendations resource={community.resource} sessionId={community.sessionId} cwd={community.cwd} language={community.language} disabled={manager.busy || manager.loading} onInstalled={manager.load} />}<button type="button" className="quiet-button" disabled={manager.busy || manager.loading} onClick={() => void manager.load()}><RefreshCw size={14} />{text.refresh}</button></div></header>
+    <header className="managed-header"><div><h2>{title}</h2>{hint && <p>{hint}</p>}</div><div className="managed-header-actions">{community && <CommunityRecommendations resource={community.resource} sessionId={community.sessionId} cwd={community.cwd} language={community.language} disabled={manager.busy || manager.loading} onInstalled={manager.installed} />}<button type="button" className="quiet-button" disabled={manager.busy || manager.loading} onClick={() => void manager.load()}><RefreshCw size={14} />{text.refresh}</button></div></header>
     {(setQuery || add) && <div className="managed-toolbar">{setQuery && <input type="search" aria-label={text.search} placeholder={text.search} disabled={manager.busy} value={query} onChange={event => setQuery(event.target.value)} />}{add}</div>}
     {manager.error && <div className="managed-feedback" role="alert"><p>{manager.error}</p><button className="quiet-button" type="button" disabled={manager.busy} onClick={() => void manager.load()}>{text.retry}</button></div>}
     {(manager.notice || manager.busy) && <p className="managed-notice" role="status">{manager.busy ? text.working : manager.notice}</p>}
+    {manager.restartRequired && <div className="managed-notice"><span>{text.nextSession}</span>{manager.reconnect && <button type="button" className="quiet-button" disabled={manager.busy} onClick={() => void manager.reconnect?.()}>{text.reconnectSession}</button>}</div>}
     {manager.loading ? <p className="managed-empty" role="status">{text.loading}</p> : children}
   </section>;
 }

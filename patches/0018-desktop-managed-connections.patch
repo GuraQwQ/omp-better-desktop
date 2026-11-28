@@ -1,0 +1,139 @@
+diff --git a/packages/coding-agent/src/mcp/config-writer.ts b/packages/coding-agent/src/mcp/config-writer.ts
+index c24daf8..0c33be5 100644
+--- a/packages/coding-agent/src/mcp/config-writer.ts
++++ b/packages/coding-agent/src/mcp/config-writer.ts
+@@ -107,9 +107,14 @@ export function validateServerName(name: string): string | undefined {
+  * Add an MCP server to a config file.
+  * Validates the config before writing.
+  *
+- * @throws Error if server name already exists or validation fails
++ * @throws Error if server name already exists and cannot be reused, or validation fails
+  */
+-export async function addMCPServer(filePath: string, name: string, config: MCPServerConfig): Promise<void> {
++export async function addMCPServer(
++	filePath: string,
++	name: string,
++	config: MCPServerConfig,
++	acceptExisting?: (config: MCPServerConfig) => boolean,
++): Promise<void> {
+ 	// Validate server name
+ 	const nameError = validateServerName(name);
+ 	if (nameError) {
+@@ -129,7 +134,9 @@ export async function addMCPServer(filePath: string, name: string, config: MCPSe
+ 		const existing = await readMCPConfigFile(filePath);
+ 
+ 		// Check for duplicate name
+-		if (existing.mcpServers?.[name]) {
++		const current = existing.mcpServers?.[name];
++		if (current) {
++			if (acceptExisting?.(current)) return;
+ 			throw new Error(`Server "${name}" already exists in ${filePath}`);
+ 		}
+ 
+diff --git a/packages/coding-agent/src/modes/rpc/desktop-management.ts b/packages/coding-agent/src/modes/rpc/desktop-management.ts
+index f66ca31..2c374f4 100644
+--- a/packages/coding-agent/src/modes/rpc/desktop-management.ts
++++ b/packages/coding-agent/src/modes/rpc/desktop-management.ts
+@@ -55,7 +55,7 @@ import { normalizePluginRuntimeConfig, writePluginRuntimeConfig } from "../../ex
+ import type { InstalledPlugin } from "../../extensibility/plugins/types";
+ import { cfgDisabledExtensions, cfgSkills } from "../../extensibility/settings";
+ import { loadSkillPromptBody, loadSkills, type Skill } from "../../extensibility/skills";
+-import { validateServerConfig } from "../../mcp/config";
++import { loadAllMCPConfigs, validateServerConfig } from "../../mcp/config";
+ import { addMCPServer, readMCPConfigFile, removeMCPServer, setMcpServerEnabled, setServerDisabled } from "../../mcp/config-writer";
+ import type { MCPManager } from "../../mcp/manager";
+ import {
+@@ -66,6 +66,7 @@ import {
+ 	reconnectMcpManagerServer,
+ } from "../../mcp/oauth-reauth";
+ import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
++import { resolveMCPTransformContext } from "../../mcp/transforms";
+ import type { MCPServerConfig } from "../../mcp/types";
+ import { getMemoryRoot } from "../../memories";
+ import { resolveMemoryBackend } from "../../memory-backend/resolve";
+@@ -319,7 +320,7 @@ async function manageMcp(
+ 		resetCapabilities();
+ 		return { message: "MCP 服务已保存", restartRequired: true };
+ 	}
+-	const name = args.id === undefined && action === "test" ? "desktop-probe" : text(args, "id");
++	const name = action === "install" ? text(args, "name") : args.id === undefined && action === "test" ? "desktop-probe" : text(args, "id");
+ 	const selected = (
+ 		await loadCapability<MCPServer>(mcpCapability.id, {
+ 			cwd,
+@@ -353,13 +354,31 @@ async function manageMcp(
+ 	if (action === "test") {
+ 		const config = args.config === undefined ? found?.config : mcpConfig(args.config);
+ 		if (!config) throw new Error("找不到 MCP 服务");
+-		await probeMcpConnection(config, { authStorage: session.modelRegistry.authStorage, mcpManager: manager, cwd });
++		try {
++			await probeMcpConnection(config, { authStorage: session.modelRegistry.authStorage, mcpManager: manager, cwd });
++		} catch (error) {
++			const label = name === "desktop-probe" && typeof args.name === "string" ? args.name.trim() : name;
++			throw new Error(`MCP 连接测试失败${label ? `（${label}）` : ""}：${error instanceof Error ? error.message : String(error)}`);
++		}
+ 		return { message: "MCP 连接测试成功", ok: true };
+ 	}
+-	if (action === "enable" || action === "disable") {
+-		if (!found) throw new Error("找不到 MCP 服务");
+-		await setMcpServerEnabled({ userPath, projectPath, sourcePath, name, enabled: action === "enable" });
+-		if (action === "enable") {
++	if (action === "install" || action === "enable" || action === "disable") {
++		let targetPath = sourcePath;
++		if (action === "install") {
++			const config = mcpConfig(args.config);
++			if (config.type !== "stdio") throw new Error("受管安装需要 stdio MCP 配置");
++			targetPath = getMCPConfigPath(scopeOf(args), cwd);
++			if (found && (found.discovered || found.filePath !== targetPath)) throw new Error(`已有同名 MCP 服务：${name}`);
++			await addMCPServer(targetPath, name, config, current =>
++				current.type === "stdio" && current.command === config.command && isDeepStrictEqual(current.args ?? [], config.args ?? []) && isDeepStrictEqual(current.env ?? {}, config.env ?? {}),
++			);
++		} else if (!found) throw new Error("找不到 MCP 服务");
++		if (args.expectedCommand !== undefined && (found?.filePath !== getMCPConfigPath(scopeOf(args), cwd)
++			|| found.config.type !== "stdio" || found.config.command !== args.expectedCommand)) {
++			throw new Error("MCP 服务配置已变化，请刷新后重试");
++		}
++		await setMcpServerEnabled({ userPath, projectPath, sourcePath: targetPath, name, enabled: action !== "disable" });
++		if (action !== "disable") {
+ 			const disabled = cfgDisabledExtensions.get(session.settings);
+ 			if (disabled.includes(`mcp:${name}`))
+ 				await setSetting(
+@@ -373,7 +392,7 @@ async function manageMcp(
+ 			await manager?.disconnectServer(name);
+ 			if (manager) await session.refreshMCPTools(manager.getTools());
+ 		}
+-		return { message: "MCP 配置已保存", restartRequired: action === "enable" };
++		return { message: "MCP 配置已保存", restartRequired: action !== "disable" };
+ 	}
+ 	if (action === "remove") {
+ 		if (!sourcePath) throw new Error("该服务来自外部配置，可停用或在其来源文件中删除");
+@@ -385,13 +404,23 @@ async function manageMcp(
+ 	}
+ 	if (!found) throw new Error("找不到 MCP 服务");
+ 	if (action === "reconnect") {
+-		const status = await reconnectMcpManagerServer(manager, name, found.config);
+-		if (manager) await session.refreshMCPTools(manager.getTools());
+-		return {
+-			message: status === "connected" ? "MCP 已连接" : "MCP 配置将在重启会话后加载",
+-			status,
+-			restartRequired: status === undefined,
+-		};
++		if (!manager) return { message: "MCP 配置将在重启会话后加载", restartRequired: true };
++		const { configs, sources } = await loadAllMCPConfigs(cwd, {
++			enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
++			filterBrowser: session.getEvalPreludes().some(definition => definition.name === "browser"),
++			extensionRoots: session.effectiveExtensionRoots,
++			builtinTransforms: resolveMCPTransformContext(session.settings, { evalActive: session.getActiveToolNames().includes("eval") }),
++		});
++		const config = configs[name];
++		if (!config || cfgDisabledExtensions.get(session.settings).includes(`mcp:${name}`)) throw new Error(`请先启用 MCP 服务：${name}`);
++		await manager.disconnectServer(name);
++		// 管理页面主动重连时等待工具列表，随后将工具绑定到当前会话。
++		const result = await manager.connectServers({ [name]: config }, { [name]: sources[name] }, undefined, 0);
++		await session.refreshMCPTools(manager.getTools());
++		const error = result.errors.get(name);
++		if (error) throw new Error(error);
++		const status = manager.getConnectionStatus(name);
++		return { message: status === "connected" ? "MCP 已连接" : "MCP 正在连接", status };
+ 	}
+ 	if (action === "reauth") {
+ 		let flows = authFlows.get(session);
