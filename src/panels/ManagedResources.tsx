@@ -4,14 +4,16 @@ import Select from '../components/Select';
 import AgentSourceIcon from '../components/AgentSourceIcon';
 import CommunityRecommendations from '../components/CommunityRecommendations';
 import { pickPath } from '../lib/bridge';
+import { communityEntries } from '../lib/community';
 import { displayPath } from '../lib/display-path';
 import { localizeError } from '../lib/i18n';
 import { localizeNativeText } from '../lib/native-ui-text';
 import { agentModelOptions, keyValueLines, lineValues, manage, settingInput, type ManagedItem } from '../lib/management';
 import type { Json, Language } from '../lib/types';
 import './managed-resources.css';
+import AgentDefinitionForm from './AgentDefinitionForm';
 
-interface Props { resource: string; sessionId: string; cwd: string; language: Language; onError: (error: unknown) => void; reconnectSession?: () => Promise<void> }
+interface Props { resource: string; initialQuery?: string; sessionId: string; cwd: string; language: Language; onError: (error: unknown) => void; reconnectSession?: () => Promise<void> }
 type Words = ReturnType<typeof words>;
 const words = (language: Language) => language === 'zh' ? {
   language: 'zh' as const,
@@ -20,9 +22,9 @@ const words = (language: Language) => language === 'zh' ? {
   enabled: '已启用', disabled: '已停用', enable: '启用', disable: '停用', details: '详情', preview: '内容', advanced: '高级设置', name: '名称', description: '说明',
   scope: '保存位置', user: '用户', project: '当前项目', source: '来源', managed: 'OMP 托管', test: '测试连接', reconnect: '重连', reauth: '重新授权',
   transport: '连接方式', command: '命令', args: '参数，每行一个', env: '环境变量', headers: '请求头', keyValue: '名称=值，每行一项', url: '地址',
-  mcp: 'MCP 服务', skills: '技能', plugins: '插件', agents: '代理定义', ssh: 'SSH 主机', resources: '指令与记忆',
+  mcp: 'MCP 服务', skills: '技能', plugins: '插件', agents: '代理定义', ssh: 'SSH 主机', resources: '指令',
   mcpHint: '管理服务连接及其工具。', skillsHint: '查看已发现的技能，管理 OMP 托管技能。', pluginsHint: '管理插件、功能和市场来源。',
-  agentsHint: '为已发现的代理选择模型和运行方式。', sshHint: '保存并测试远程主机连接。', resourcesHint: '查看指令来源与记忆内容，管理已发现的 Hook。',
+  agentsHint: '新建、编辑或复制代理定义，调整会话使用的模型和运行方式。', sshHint: '保存并测试远程主机连接。', resourcesHint: '查看命令和提示词模板，管理已发现的钩子。',
   body: '正文', skillName: '技能名称', install: '安装', installSource: '插件来源', installHint: 'npm 包、本地路径或 名称@市场', update: '升级', uninstall: '卸载', keepSecret: '留空保留已保存值', pluginScope: '市场插件可保存到当前项目；npm 与本地插件安装到用户目录。',
   marketplaces: '插件市场', marketSource: '市场地址或来源', browse: '浏览插件', features: '功能', settings: '配置', reset: '重置', inherit: '继承默认', model: '模型覆盖',
   searchModels: '搜索模型或提供商…', prewalk: '预先执行', on: '开启', off: '关闭', host: '主机地址', username: '用户名', port: '端口', keyPath: '密钥文件', choose: '选择文件',
@@ -34,9 +36,9 @@ const words = (language: Language) => language === 'zh' ? {
   enabled: 'Enabled', disabled: 'Disabled', enable: 'Enable', disable: 'Disable', details: 'Details', preview: 'Content', advanced: 'Advanced settings', name: 'Name', description: 'Description',
   scope: 'Save to', user: 'User', project: 'Current project', source: 'Source', managed: 'Managed by OMP', test: 'Test connection', reconnect: 'Reconnect', reauth: 'Reauthorize',
   transport: 'Transport', command: 'Command', args: 'Arguments, one per line', env: 'Environment variables', headers: 'Headers', keyValue: 'name=value, one per line', url: 'URL',
-  mcp: 'MCP servers', skills: 'Skills', plugins: 'Plugins', agents: 'Agent definitions', ssh: 'SSH hosts', resources: 'Instructions & memory',
+  mcp: 'MCP servers', skills: 'Skills', plugins: 'Plugins', agents: 'Agent definitions', ssh: 'SSH hosts', resources: 'Instructions',
   mcpHint: 'Manage server connections and their tools.', skillsHint: 'Browse discovered skills and manage OMP skills.', pluginsHint: 'Manage plugins, features, and marketplace sources.',
-  agentsHint: 'Choose models and behavior for discovered agents.', sshHint: 'Save and test remote host connections.', resourcesHint: 'Inspect instructions and memory, and manage discovered hooks.',
+  agentsHint: 'Create, edit, or duplicate a definition and configure how agents run.', sshHint: 'Save and test remote host connections.', resourcesHint: 'Inspect commands and prompt templates and manage discovered hooks.',
   body: 'Body', skillName: 'Skill name', install: 'Install', installSource: 'Plugin source', installHint: 'npm package, local path, or name@marketplace', update: 'Update', uninstall: 'Uninstall', keepSecret: 'Leave blank to keep the saved value', pluginScope: 'Marketplace plugins support project installs; npm and local plugins install to the user directory.',
   marketplaces: 'Marketplaces', marketSource: 'Marketplace URL or source', browse: 'Browse plugins', features: 'Features', settings: 'Settings', reset: 'Reset', inherit: 'Inherit default', model: 'Model override',
   searchModels: 'Search models or providers…', prewalk: 'Prewalk', on: 'On', off: 'Off', host: 'Hostname', username: 'Username', port: 'Port', keyPath: 'Key file', choose: 'Choose file',
@@ -113,9 +115,9 @@ function ManagementPage(props: Props) {
   return null;
 }
 
-function Page({ manager, title, hint, text, children, add, query, setQuery, community }: { manager: Manager; title: string; hint?: string; text: Words; children: ReactNode; add?: ReactNode; query?: string; setQuery?: (value: string) => void; community?: Props }) {
+function Page({ manager, title, hint, text, children, add, query, setQuery, community }: { manager: Manager; title: string; hint?: string; text: Words; children: ReactNode; add?: ReactNode; query?: string; setQuery?: (value: string) => void; community?: Props & { installedMarkets?: string[] } }) {
   return <section className="managed-resources" aria-label={title} aria-busy={manager.loading || manager.busy}>
-    <header className="managed-header"><div><h2>{title}</h2>{hint && <p>{hint}</p>}</div><div className="managed-header-actions">{community && <CommunityRecommendations resource={community.resource} sessionId={community.sessionId} cwd={community.cwd} language={community.language} disabled={manager.busy || manager.loading} onInstalled={manager.installed} />}<button type="button" className="quiet-button" disabled={manager.busy || manager.loading} onClick={() => void manager.load()}><RefreshCw size={14} />{text.refresh}</button></div></header>
+    <header className="managed-header"><div><h2>{title}</h2>{hint && <p>{hint}</p>}</div><div className="managed-header-actions">{community && <CommunityRecommendations resource={community.resource} sessionId={community.sessionId} cwd={community.cwd} language={community.language} installedMarkets={community.installedMarkets} disabled={manager.busy || manager.loading} onInstalled={manager.installed} />}<button type="button" className="quiet-button" disabled={manager.busy || manager.loading} onClick={() => void manager.load()}><RefreshCw size={14} />{text.refresh}</button></div></header>
     {(setQuery || add) && <div className="managed-toolbar">{setQuery && <input type="search" aria-label={text.search} placeholder={text.search} disabled={manager.busy} value={query} onChange={event => setQuery(event.target.value)} />}{add}</div>}
     {manager.error && <div className="managed-feedback" role="alert"><p>{manager.error}</p><button className="quiet-button" type="button" disabled={manager.busy} onClick={() => void manager.load()}>{text.retry}</button></div>}
     {(manager.notice || manager.busy) && <p className="managed-notice" role="status">{manager.busy ? text.working : manager.notice}</p>}
@@ -124,10 +126,16 @@ function Page({ manager, title, hint, text, children, add, query, setQuery, comm
   </section>;
 }
 
-const matches = (item: ManagedItem, query: string, language: Language) => `${item.name} ${item.description ?? ''} ${localizeNativeText(item.descriptions?.[language] ?? item.description, language)} ${item.source ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+function itemDescription(item: ManagedItem, language: Language) {
+  const communityId = item.id === '@dietrichgebert/ponytail' ? 'ponytail' : item.id === 'codegraph' && item.type === 'stdio' ? 'codegraph' : undefined;
+  const recommendation = communityEntries.find(entry => entry.id === communityId);
+  return item.descriptions?.[language] ?? recommendation?.description[language === 'zh' ? 0 : 1] ?? localizeNativeText(item.description, language);
+}
+const matches = (item: ManagedItem, query: string, language: Language) => `${item.name} ${item.id} ${item.description ?? ''} ${itemDescription(item, language)} ${item.source ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
 function Empty({ items, query, text }: { items: ManagedItem[]; query?: string; text: Words }) { return !items.length ? <p className="managed-empty">{query ? text.noMatches : text.empty}</p> : null; }
 function ItemTitle({ item, text }: { item: ManagedItem; text: Words }) {
-  return <div className="managed-item-title"><div className="agent-source-name"><AgentSourceIcon source={item.importSource ?? item.provider ?? item.source} path={item.importPath ?? item.filePath ?? item.path} /><strong>{item.name}</strong></div><div className="managed-meta">{item.scope && <span>{item.scope === 'user' ? text.user : item.scope === 'project' ? text.project : item.scope}</span>}{item.managed && <span>{text.managed}</span>}{item.type && <span>{String(item.type)}</span>}{item.source && <span title={displayPath(item.source)}>{displayPath(item.source)}</span>}{item.enabled !== undefined && <span>{item.enabled ? text.enabled : text.disabled}</span>}{item.status && <span>{localizeNativeText(item.status, text.language)}</span>}</div>{item.description && <p>{localizeNativeText(item.descriptions?.[text.language] ?? item.description, text.language)}</p>}</div>;
+  const description = itemDescription(item, text.language);
+  return <div className="managed-item-title"><div className="agent-source-name"><AgentSourceIcon source={item.importSource ?? item.provider ?? item.source} path={item.importPath ?? item.filePath ?? item.path} /><strong>{item.name}</strong></div><div className="managed-meta">{item.scope && <span>{item.scope === 'user' ? text.user : item.scope === 'project' ? text.project : item.scope}</span>}{item.managed && <span>{text.managed}</span>}{item.type && <span>{String(item.type)}</span>}{item.source && <span title={displayPath(item.source)}>{displayPath(item.source)}</span>}{item.enabled !== undefined && <span>{item.enabled ? text.enabled : text.disabled}</span>}{item.status && <span>{localizeNativeText(item.status, text.language)}</span>}</div>{description && <p>{description}</p>}</div>;
 }
 function Scope({ value, onChange, text, disabled }: { value: string; onChange: (value: string) => void; text: Words; disabled?: boolean }) {
   return <label className="managed-field"><span>{text.scope}</span><Select label={text.scope} value={value} onChange={onChange} disabled={disabled} options={[{ value: 'user', label: text.user }, { value: 'project', label: text.project }]} /></label>;
@@ -163,7 +171,7 @@ function FormActions({ manager, text, cancel, children }: { manager: Manager; te
 
 function McpPage(props: Props) {
   const m = useManager(props), t = words(props.language);
-  const [query, setQuery] = useState(''), [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState(props.initialQuery ?? ''), [adding, setAdding] = useState(false);
   const [authId, setAuthId] = useState(''), [cancelling, setCancelling] = useState(false);
   const [name, setName] = useState(''), [scope, setScope] = useState('user'), [transport, setTransport] = useState('stdio');
   const [command, setCommand] = useState(''), [args, setArgs] = useState(''), [env, setEnv] = useState(''), [url, setUrl] = useState(''), [headers, setHeaders] = useState('');
@@ -205,7 +213,7 @@ function SkillsPage(props: Props) {
 
 function PluginsPage(props: Props) {
   const m = useManager(props), t = words(props.language);
-  const [query, setQuery] = useState(''), [adding, setAdding] = useState(false), [source, setSource] = useState(''), [scope, setScope] = useState('user');
+  const [query, setQuery] = useState(props.initialQuery ?? ''), [adding, setAdding] = useState(false), [source, setSource] = useState(''), [scope, setScope] = useState('user');
   const [marketplaces, setMarketplaces] = useState<string[]>([]);
   const isMarketplace = marketplaces.some(name => source.trim().endsWith(`@${name}`));
   const shown = m.items.filter(item => matches(item, query, props.language));
@@ -243,7 +251,7 @@ function MarketplacesPage(props: Props & { onInstalled: () => Promise<void>; onS
     const result = await m.run('list_available', { id }, false);
     if (result) setAvailable({ id, items: result.items });
   };
-  return <Page manager={m} title={t.marketplaces} text={t}>
+  return <Page manager={m} title={t.marketplaces} text={t} community={{ ...props, installedMarkets: m.items.map(item => item.id) }}>
     <form className="managed-inline-form" onSubmit={event => { event.preventDefault(); void m.run('add', { source: source.trim() }).then(result => { if (result) setSource(''); }); }}><input required aria-label={t.marketSource} placeholder={t.marketSource} value={source} onChange={event => setSource(event.target.value)} /><button type="submit" className="quiet-button" disabled={m.busy}>{t.add}</button></form>
     <Empty items={m.items} text={t} />{m.items.map(item => <article className="managed-item" key={item.id}><ItemTitle item={item} text={t} /><div className="managed-actions"><button type="button" className="quiet-button" disabled={m.busy} onClick={() => void browse(item.id)}>{t.browse}</button><button type="button" className="quiet-button" disabled={m.busy} onClick={() => void m.run('refresh', { id: item.id })}>{t.refresh}</button><Delete manager={m} text={t} item={item} /></div>{available?.id === item.id && <div className="managed-market-catalog"><button type="button" className="quiet-button" onClick={() => setAvailable(undefined)}>{t.close}</button><Empty items={available.items} text={t} />{available.items.map(plugin => <div className="managed-market-plugin" key={plugin.id}><div><strong>{plugin.name}</strong>{plugin.description && <p>{plugin.description}</p>}</div><button type="button" className="quiet-button" disabled={m.busy} onClick={async () => { if (await m.run('install', { source: plugin.source ?? `${plugin.name}@${item.name}`, scope: 'user' }, false, 'plugins')) await props.onInstalled(); }}>{t.install}</button></div>)}</div>}</article>)}
   </Page>;
@@ -251,6 +259,11 @@ function MarketplacesPage(props: Props & { onInstalled: () => Promise<void>; onS
 
 function AgentsPage(props: Props) {
   const m = useManager(props), t = words(props.language);
+  const [form, setForm] = useState<{ definition?: ManagedItem; editing: boolean }>();
+  const edit = async (item: ManagedItem, editing: boolean) => {
+    try { setForm({ definition: await m.detail(item.id), editing }); }
+    catch (error) { m.fail(error); }
+  };
   const [query, setQuery] = useState('');
   const [models, setModels] = useState<Json[]>([]), [modelsLoading, setModelsLoading] = useState(true);
   const modelRequest = useRef(0);
@@ -263,7 +276,24 @@ function AgentsPage(props: Props) {
   }, [props.sessionId, m.fail]);
   useEffect(() => { void loadModels(); return () => { modelRequest.current++; }; }, [loadModels]);
   const shown = m.items.filter(item => matches(item, query, props.language));
-  return <Page manager={{ ...m, load: async () => { await Promise.all([m.load(), loadModels()]); } }} title={t.agents} hint={t.agentsHint} text={t} query={query} setQuery={setQuery}><Empty items={shown} query={query} text={t} />{shown.map(item => <article className="managed-item" key={item.id}><ItemTitle item={item} text={t} /><div className="managed-actions"><Toggle item={item} manager={m} text={t} /></div><AgentOptions item={item} manager={m} text={t} models={models} modelsLoading={modelsLoading} key={`${item.id}:${m.version}`} /></article>)}</Page>;
+  return <Page manager={{ ...m, load: async () => { await Promise.all([m.load(), loadModels()]); } }} title={t.agents} hint={t.agentsHint} text={t} query={query} setQuery={setQuery}
+    add={<button className="secondary-button" disabled={m.busy || !!form} onClick={() => setForm({ editing: false })}><Plus size={14} />{t.add}</button>}>
+    {form && <AgentDefinitionForm key={`${form.editing}:${form.definition?.id ?? ''}`} definition={form.definition} editing={form.editing} language={props.language} models={models} busy={m.busy}
+      cancel={() => setForm(undefined)} save={async (definition, scope) => {
+        const result = await m.run('save_definition', { definition, scope, ...(form.editing ? { id: form.definition?.id, revision: form.definition?.revision } : {}) });
+        if (result) setForm(undefined);
+      }} />}
+    <Empty items={shown} query={query} text={t} />
+    {shown.map(item => <article className="managed-item" key={item.id}>
+      <ItemTitle item={item} text={t} />
+      <div className="managed-actions">
+        {item.editable && <button type="button" className="quiet-button" disabled={m.busy || !!form} onClick={() => void edit(item, true)}>{t.edit}</button>}
+        <button type="button" className="quiet-button" disabled={m.busy || !!form} onClick={() => void edit(item, false)}>{props.language === 'zh' ? '复制为新代理' : 'Duplicate agent'}</button>
+        <Toggle item={item} manager={m} text={t} />
+      </div>
+      <AgentOptions item={item} manager={m} text={t} models={models} modelsLoading={modelsLoading} key={`${item.id}:${m.version}`} />
+    </article>)}
+  </Page>;
 }
 function AgentOptions({ item, manager, text, models, modelsLoading }: { item: ManagedItem; manager: Manager; text: Words; models: Json[]; modelsLoading: boolean }) {
   const [model, setModel] = useState(item.modelOverride ?? ''), [prewalk, setPrewalk] = useState(item.prewalkOverride ?? 'default');
@@ -296,7 +326,7 @@ function SshPage(props: Props) {
 function ResourceInventory(props: Props) {
   const [kind, setKind] = useState('hooks');
   const t = words(props.language);
-  return <section className="managed-resources"><h2>{t.resources}</h2><p className="managed-intro">{t.resourcesHint}</p><nav className="managed-tabs" aria-label={t.resources}>{(['hooks', 'commands', 'templates', 'memory'] as const).map(value => <button type="button" key={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{t[value]}</button>)}</nav><InventorySection key={`${props.sessionId}:${kind}`} {...props} kind={kind} /></section>;
+  return <section className="managed-resources"><h2>{t.resources}</h2><p className="managed-intro">{t.resourcesHint}</p><nav className="managed-tabs" aria-label={t.resources}>{(['hooks', 'commands', 'templates'] as const).map(value => <button type="button" key={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{t[value]}</button>)}</nav><InventorySection key={`${props.sessionId}:${kind}`} {...props} kind={kind} /></section>;
 }
 function InventorySection(props: Props & { kind: string }) {
   const m = useManager(props, { kind: props.kind }), t = words(props.language);

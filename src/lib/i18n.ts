@@ -103,7 +103,7 @@ const zh: typeof en = {
   export: '导出 HTML', queued: '待发送', tasks: '任务', tree: '会话树', noTasks: '没有进行中的任务。',
   error: '需要处理一个问题', dismiss: '关闭提示', selectProject: '请先选择一个项目。',
   nativeOnly: '打开桌面应用，即可连接本地工作区。',
-  attached: '个附件', addImage: '添加图片', remove: '移除', resume: '继续对话',
+  attached: '个附件', addImage: '附加图片', remove: '移除', resume: '继续对话',
   independently: '独立使用', importComplete: '数据已迁入', dataRoot: '托管数据目录',
   importIncomplete: '迁入尚未完成', importCopied: '已复制', importSkipped: '已跳过', importConflicts: '冲突文件', importChanging: '源数据仍在变化，请暂停源会话后重试。', importConflictHint: '以下文件与托管副本不同，已保留托管文件。', importRetry: '重试迁入',
   copied: '已复制', copy: '复制', more: '更多操作', open: '打开', view: '查看',

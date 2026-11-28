@@ -8,6 +8,7 @@ import { normalizeHistoryMessages } from '../lib/session-state';
 import { todoHistory } from '../lib/session-todos';
 import type { Json, Language, SessionView } from '../lib/types';
 import { Fold, Original } from './ContextDetails';
+import { control } from './CommandControls';
 import RequestCaptures from './RequestCaptures';
 import './context-inspector.css';
 
@@ -45,8 +46,18 @@ const labels = {
     todos: 'Todo history', todoHint: 'Trace the phases, status and task details of each Todo update in order.', noTodos: 'This conversation has no Todo updates.', todoRecords: 'updates',
   },
 };
-export default function ContextInspector({ session, language, close, exiting = false }: { session: SessionView; language: Language; close: () => void; exiting?: boolean }) {
+export default function ContextInspector({ session, language, close, debug = false, exiting = false }: { session: SessionView; language: Language; close: () => void; debug?: boolean; exiting?: boolean }) {
   const text = labels[language];
+  const title = debug ? language === 'zh' ? '会话调试' : 'Conversation debug' : text.title;
+  const [system, setSystem] = useState('');
+  const [systemError, setSystemError] = useState('');
+  const [systemLoading, setSystemLoading] = useState(false);
+  const readSystem = async () => {
+    setSystemLoading(true); setSystemError('');
+    try { setSystem((await control<{ system: string }>(session.id, 'debug')).system); }
+    catch (error) { setSystemError(localizeError(String(error), language)); }
+    finally { setSystemLoading(false); }
+  };
   const dialog = useRef<HTMLDialogElement>(null);
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<Json | null>(null);
@@ -118,7 +129,12 @@ export default function ContextInspector({ session, language, close, exiting = f
   const roleName = (role: string) => language === 'zh' ? ({ user: '用户', assistant: '助手', toolResult: '工具结果', developer: '开发者', custom: '自定义', system: '系统' }[role] ?? role) : role;
   const original = (value: unknown, plain = false) => <Original value={value} plain={plain} language={language} />;
   return createPortal(<dialog className="context-dialog" ref={dialog} data-exiting={exiting || undefined} inert={exiting} aria-hidden={exiting || undefined} aria-labelledby="context-dialog-title" aria-describedby="context-request-hint" onCancel={event => { event.preventDefault(); dismiss(); }} onClick={event => { if (event.target === dialog.current) dismiss(); }}>
-    <header><div><h2 id="context-dialog-title">{text.title}</h2><p>{session.historyOnly ? text.history : text.live}{capturedAt && <> / {text.snapshot} {new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(capturedAt))}</>}</p></div><div className="context-dialog-actions"><button className="icon-button" title={text.refresh} aria-label={text.refresh} disabled={loading || messagesLoading} onClick={refresh}><RefreshCw size={15} /></button><button autoFocus className="icon-button" title={text.close} aria-label={text.close} onClick={dismiss}><X size={17} /></button></div></header>
+    <header><div><h2 id="context-dialog-title">{title}</h2><p>{session.historyOnly ? text.history : text.live}{capturedAt && <> / {text.snapshot} {new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(capturedAt))}</>}</p></div><div className="context-dialog-actions"><button className="icon-button" title={text.refresh} aria-label={text.refresh} disabled={loading || messagesLoading} onClick={refresh}><RefreshCw size={15} /></button><button autoFocus className="icon-button" title={text.close} aria-label={text.close} onClick={dismiss}><X size={17} /></button></div></header>
+    {debug && <section className="context-dialog-debug">
+      <button className="quiet-button" disabled={systemLoading} onClick={() => void readSystem()}>{language === 'zh' ? '读取系统信息' : 'Read system information'}</button>
+      {systemError && <p className="settings-error" role="alert">{systemError}</p>}
+      {system && <pre className="context-prompt">{system}</pre>}
+    </section>}
     <div className="context-dialog-body">
       <p id="context-request-hint" className="context-note">{text.requestHint}</p>
       <p className="context-snapshot-hint">{session.historyOnly ? text.historyHint : text.snapshotHint}</p>

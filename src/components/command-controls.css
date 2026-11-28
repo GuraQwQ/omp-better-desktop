@@ -1,0 +1,36 @@
+.command-dialog.goal-controls { padding: 16px; overflow: auto; max-height: calc(88vh - 16px); }
+.desktop-command-control > :not(header) { margin-block: 12px 0; }
+.goal-controls .managed-field, .conversation-plan .managed-field { margin-block: 8px; }
+.command-plan-body, .command-result { max-height: min(52vh, 560px); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.command-plan-body { padding: 12px 16px; border: 1px solid var(--line-soft); border-radius: var(--radius-control); background: var(--surface); }
+.command-destructive { color: var(--danger); }
+.command-path, .command-job-list .managed-item { overflow-wrap: anywhere; }
+.command-file-list, .command-job-list, .command-tangent form { display: grid; gap: 8px; }
+.command-file-list > button { justify-self: start; text-align: start; overflow-wrap: anywhere; }
+.command-tangent { display: flex; min-height: 0; flex-direction: column; gap: 12px; height: 100%; }
+.command-tangent > .command-job-list { flex: 1; min-height: 0; overflow: auto; align-content: start; }
+.command-tangent form > button { justify-self: start; }
+.command-pause { margin-bottom: 12px; }
+.command-media audio, .command-media video, .command-media meter { width: 100%; }
+.command-media video { max-height: 42vh; background: var(--code-surface); }
+.command-media-status { margin-block: 8px; }
+
+.command-dialog.command-record-dock {
+  position: fixed;
+  inset: auto 20px 112px auto;
+  z-index: 60;
+  margin: 0;
+  width: min(340px, calc(100vw - 40px));
+}
+:is(.goal-controls, .conversation-plan, .command-tangent) .managed-field { display: grid; gap: 6px; min-width: 0; }
+:is(.goal-controls, .conversation-plan, .command-tangent) .managed-field > :is(input, select, textarea) { width: 100%; }
+
+.conversation-plan { padding: 14px 16px; margin-block: 8px 14px; border: 1px solid var(--line-soft); border-radius: var(--radius-surface); background: var(--surface-raised); }
+.conversation-plan header { display: flex; align-items: center; gap: 9px; color: var(--secondary); }
+.conversation-plan h2 { margin: 0; flex: 1; font-size: 14px; color: var(--text); }
+.conversation-plan .plan-expand[aria-expanded='true'] svg { transform: rotate(180deg); }
+.conversation-plan .plan-expand svg { transition: transform var(--motion-fast) var(--ease-enter); }
+.conversation-plan .command-plan-body { margin-block-start: 10px; max-height: clamp(140px, 44vh, 450px); }
+.conversation-plan .command-plan-body :first-child { margin-block-start: 0; }
+.conversation-plan footer { justify-content: flex-end; margin-block-start: 10px; }
+.conversation-plan p { margin-block: 8px; }

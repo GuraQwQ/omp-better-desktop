@@ -1,0 +1,162 @@
+diff --git a/packages/coding-agent/src/capability/index.ts b/packages/coding-agent/src/capability/index.ts
+index 33f9c8c..456de10 100644
+--- a/packages/coding-agent/src/capability/index.ts
++++ b/packages/coding-agent/src/capability/index.ts
+@@ -362,10 +362,13 @@ function filterProviders<T>(capability: Capability<T>, options: LoadOptions<T>):
+ 	let providers = disabled
+ 		? (capability.providers as Provider<T>[]).filter(p => !disabled.has(p.id))
+ 		: (capability.providers as Provider<T>[]);
+-	// 桌面会话只从原生目录和用户明确导入的副本加载技能与 MCP。
++	// 桌面会话加载原生资源、用户导入的副本以及已启用的插件资源。
+ 	if (process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1" && (capability.id === "skills" || capability.id === "mcps")) {
+ 		providers = providers.filter(
+-			provider => provider.id === "native" || provider.id === "omp-managed" || provider.id === "desktop-imports",
++			provider =>
++				["native", "omp-managed", "desktop-imports", "omp-plugins", "agent-plugins", "claude-plugins"].includes(
++					provider.id,
++				),
+ 		);
+ 	}
+ 
+diff --git a/packages/coding-agent/src/discovery/agent-plugins.ts b/packages/coding-agent/src/discovery/agent-plugins.ts
+index d6330e0..6e6f2d7 100644
+--- a/packages/coding-agent/src/discovery/agent-plugins.ts
++++ b/packages/coding-agent/src/discovery/agent-plugins.ts
+@@ -64,7 +64,9 @@ async function listCandidateRoots(ctx: LoadContext): Promise<CandidateRoot[]> {
+ 	]);
+ 	const seen = new Set<string>();
+ 	const candidates: CandidateRoot[] = [];
++	const desktop = process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1";
+ 	for (const root of marketplace.roots) {
++		if (desktop && root.origin === "claude") continue;
+ 		if (seen.has(root.path)) continue;
+ 		seen.add(root.path);
+ 		candidates.push({
+diff --git a/packages/coding-agent/src/discovery/claude-plugins.ts b/packages/coding-agent/src/discovery/claude-plugins.ts
+index 7633bc5..0fc9f73 100644
+--- a/packages/coding-agent/src/discovery/claude-plugins.ts
++++ b/packages/coding-agent/src/discovery/claude-plugins.ts
+@@ -45,7 +45,10 @@ async function allowedRoots(
+ ): Promise<{ roots: ClaudePluginRoot[]; warnings: string[] }> {
+ 	const { roots, warnings } = await listClaudePluginRoots(ctx.home, ctx.cwd);
+ 	const userEnabled = isUserSourceEnabled("claude-plugins", ctx) || isUserSourceEnabled("claude", ctx);
+-	const scopedRoots = userEnabled ? roots : roots.filter(root => root.scope === "project" || root.origin !== "claude");
++	const desktop = process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1" && surface !== "other";
++	const scopedRoots = roots.filter(
++		root => root.origin !== "claude" || (!desktop && (userEnabled || root.scope === "project")),
++	);
+ 	const flags = await Promise.all(scopedRoots.map(root => legacyProviderAllowed(root.path, surface)));
+ 	return { roots: scopedRoots.filter((_, i) => flags[i]), warnings };
+ }
+diff --git a/packages/coding-agent/src/extensibility/plugins/manager.ts b/packages/coding-agent/src/extensibility/plugins/manager.ts
+index d895a44..bf25f60 100644
+--- a/packages/coding-agent/src/extensibility/plugins/manager.ts
++++ b/packages/coding-agent/src/extensibility/plugins/manager.ts
+@@ -146,6 +146,7 @@ type PluginPackageSnapshot =
+ 
+ interface RuntimePackageJson {
+ 	name?: unknown;
++	description?: unknown;
+ 	version: string;
+ 	omp?: PluginManifest;
+ 	pi?: PluginManifest;
+@@ -295,8 +296,11 @@ export class PluginManager {
+ 		}
+ 
+ 		const name = typeof pluginPkg.name === "string" && pluginPkg.name.length > 0 ? pluginPkg.name : fallbackName;
+-		const manifest: PluginManifest = pluginPkg.omp || pluginPkg.pi || { version: pluginPkg.version };
+-		manifest.version = pluginPkg.version;
++		const manifest: PluginManifest = {
++			description: typeof pluginPkg.description === "string" ? pluginPkg.description : undefined,
++			...(pluginPkg.omp ?? pluginPkg.pi),
++			version: pluginPkg.version,
++		};
+ 		const runtimeState = config.plugins[name] || {
+ 			version: pluginPkg.version,
+ 			enabledFeatures: null,
+@@ -591,6 +595,7 @@ export class PluginManager {
+ 				[
+ 					"install",
+ 					...(gitSource ? [] : ["--no-cache"]),
++					...(!gitSource && options.registry ? [`--registry=${options.registry}`] : []),
+ 					...(options.force ? ["--force"] : []),
+ 					packageInstallSpec,
+ 				],
+@@ -739,7 +744,10 @@ export class PluginManager {
+ 	 * without bumping its `package.json` version, so this also compares the
+ 	 * `bun.lock` resolution.
+ 	 */
+-	async upgrade(name: string): Promise<{ from: string | undefined; plugin: InstalledPlugin; changed: boolean }> {
++	async upgrade(
++		name: string,
++		options: Pick<InstallOptions, "registry"> = {},
++	): Promise<{ from: string | undefined; plugin: InstalledPlugin; changed: boolean }> {
+ 		const { recorded, config } = await this.#resolveUpgradeSource(name);
+ 
+ 		const previous = config.plugins[name];
+@@ -753,12 +761,28 @@ export class PluginManager {
+ 			if (!isEnoent(err)) throw err;
+ 		}
+ 
++		const git = parseGitUrl(recorded);
++		if (!git && from) {
++			const metadata = await runBunCli(
++				["info", ...(options.registry ? [`--registry=${options.registry}`] : []), name, "version", "--json"],
++				getPluginsDir(),
++			);
++			if (metadata.exitCode === 0 && metadata.stdout.trim() === JSON.stringify(from)) {
++				const plugin = await this.#resolvePlugin(
++					name,
++					path.join(getPluginsNodeModules(), name),
++					config,
++					await this.#loadProjectOverrides(),
++				);
++				if (plugin) return { from, plugin, changed: false };
++			}
++		}
+ 		const resolutionBefore = await readBunLockResolution(name);
+-		const source = parseGitUrl(recorded) ? recorded : name;
+-		const plugin = await this.install(
+-			source,
+-			previous ? { preserveState: { enabled: previous.enabled, enabledFeatures: previous.enabledFeatures } } : {},
+-		);
++		const source = git ? recorded : name;
++		const plugin = await this.install(source, {
++			...options,
++			preserveState: previous && { enabled: previous.enabled, enabledFeatures: previous.enabledFeatures },
++		});
+ 		const resolutionAfter = await readBunLockResolution(name);
+ 		const changed = from !== plugin.version || resolutionBefore !== resolutionAfter;
+ 		return { from, plugin, changed };
+diff --git a/packages/coding-agent/src/extensibility/plugins/types.ts b/packages/coding-agent/src/extensibility/plugins/types.ts
+index 03bde04..33a6c75 100644
+--- a/packages/coding-agent/src/extensibility/plugins/types.ts
++++ b/packages/coding-agent/src/extensibility/plugins/types.ts
+@@ -182,6 +182,8 @@ export interface DoctorCheck {
+ // =============================================================================
+ 
+ export interface InstallOptions {
++	/** Registry for a plugin distributed through a known npm source. */
++	registry?: string;
+ 	/** Overwrite existing without prompting */
+ 	force?: boolean;
+ 	/** Preview changes without applying */
+diff --git a/packages/coding-agent/src/modes/rpc/desktop-management.ts b/packages/coding-agent/src/modes/rpc/desktop-management.ts
+index 953538a..c0a0e44 100644
+--- a/packages/coding-agent/src/modes/rpc/desktop-management.ts
++++ b/packages/coding-agent/src/modes/rpc/desktop-management.ts
+@@ -635,8 +635,12 @@ async function managePlugins(
+ 			if (action === "update") await marketplace.upgradePlugin(id, marketEntry.scope);
+ 			else await marketplace.uninstallPlugin(id, marketEntry.scope);
+ 		} else if (plugin) {
+-			if (action === "update") await npm.upgrade(plugin.name);
+-			else await npm.uninstall(plugin.name);
++			if (action === "update") {
++				const { changed } = await npm.upgrade(plugin.name, {
++					registry: plugin.name === "@dietrichgebert/ponytail" ? "https://registry.npmjs.org/" : undefined,
++				});
++				if (!changed) return { message: "Already on the latest version", alreadyLatest: true };
++			} else await npm.uninstall(plugin.name);
+ 		} else throw new Error("找不到插件");
+ 	} else {
+ 		if (!plugin) throw new Error("该插件未提供可编辑的 OMP 配置清单");

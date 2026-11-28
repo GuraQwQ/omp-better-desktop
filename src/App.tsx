@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowLeft, ArrowUp, ArrowUpRight, Bell, ChevronDown, CircleHelp, Command, FileDiff, FilePlus2, Folder, FolderOpen, FolderPlus, ImagePlus, Layers, LoaderCircle, Plus, Search, Settings2, Square, TerminalSquare, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, ArrowUpRight, Bell, ChevronDown, CircleHelp, Command, FileDiff, Folder, FolderOpen, Layers, LoaderCircle, Plus, Search, Settings2, Square, TerminalSquare, X } from 'lucide-react';
 import { copy, localizeError } from './lib/i18n';
 import { native, onDesktopEvent, pickPath, request, rpc } from './lib/bridge';
 import { isSessionRunning, messageText, normalizeHistoryMessages, returnFromTerminal } from './lib/session-state';
@@ -9,7 +9,13 @@ import { SessionLifecycle } from './lib/session-lifecycle';
 import { activeMessageEntries, confirmEditedPrompt, editableEntry, messageImages, retryMessageIndex } from './lib/message-actions';
 import ProjectSessions from './components/ProjectSessions';
 import './components/conversation-actions.css';
-import { mergeCommandEntries, resolveCommand } from './lib/command-routes';
+import { CommandEntry, PlusMenu } from './components/ComposerMenus';
+import PlanCard, { type PlanCardState, type PlanReview } from './components/PlanCard';
+import GoalControls from './components/GoalControls';
+import CommandControls, { commandControls, control, PauseControls, RecordingDock, type CommandControl } from './components/CommandControls';
+import WorkflowControls, { isDesktopWorkflow, type DesktopWorkflow } from './components/WorkflowControls';
+import { resolveMenuToken, savedMenuEntries } from './lib/input-menu';
+import { isBuiltinSlashCommand, mergeCommandEntries, resolveCommand } from './lib/command-routes';
 import { displayPath } from './lib/display-path';
 import { sessionKey, sessionPathKey, uniqueSessions } from './lib/session-identity';
 import './components/project-list.css';
@@ -102,7 +108,7 @@ export default function App() {
   const [browserTarget, setBrowserTarget] = useState<BrowserTarget & { scope: string }>();
   const [browserFollow, setBrowserFollow] = useState<{ sessionId: string; tab?: number }>();
   const browserTurn = useRef<{ key: string; enabled?: boolean; pending?: Promise<boolean> } | undefined>(undefined);
-  const [openFile, setOpenFile] = useState<{ path: string; line?: number; nonce: number }>();
+  const [openFile, setOpenFile] = useState<{ path: string; line?: number; nonce: number; root?: string }>();
   useEffect(() => { setOpenFile(undefined); }, [project?.path, activeId]);
   const [selectionNonce, setSelectionNonce] = useState(0);
   const [selectedText, setSelectedText] = useState('');
@@ -111,11 +117,20 @@ export default function App() {
   const reselectSideQuestion = useRef<{ key: string; id: string } | undefined>(undefined);
   const [sideQuestionMetadata, setSideQuestionMetadata] = useState<{ key: string; threads: SideQuestionThreadSummary[] }>({ key: '', threads: [] });
   const [targetMessageId, setTargetMessageId] = useState('');
+  const [debugTarget, setDebugTarget] = useState<string>();
   const [contextTarget, setContextTarget] = useState<string | null>(null);
   const [terminalId, setTerminalId] = useState('');
   const [terminalInput, setTerminalInput] = useState('');
   const [modelPicker, setModelPicker] = useState(false);
   const [attachmentMenu, setAttachmentMenu] = useState(false);
+  const [standalone, setStandalone] = useState<{ command: string; draft: string }>();
+  const [workflowTarget, setWorkflowTarget] = useState<{ id: string; command: DesktopWorkflow; argument: string }>();
+  const [goalTarget, setGoalTarget] = useState<{ id: string; objective: string; budget?: string }>();
+  const [controlTarget, setControlTarget] = useState<{ id: string; command: CommandControl; argument: string }>();
+  const [planCards, setPlanCards] = useState<Record<string, PlanCardState | undefined>>({});
+  const [recordOpen, setRecordOpen] = useState(false);
+  const [tangentTarget, setTangentTarget] = useState<{ id: string; argument: string }>();
+  const [pauseTargets, setPauseTargets] = useState<Record<string, boolean>>({});
   const [sending, setSending] = useState(false);
   const [preparingAttachments, setPreparingAttachments] = useState(0);
   const [delivery, setDelivery] = useState('steer');
@@ -179,6 +194,8 @@ export default function App() {
     return () => { disposed = true; };
   }, [sideQuestionsKey, session?.state.btwRecords, session?.id, session?.historyOnly]);
   const configurationSession = lifecycle.configuration(session, cwd);
+  const runtimeView = useRef({ settingsOpen, cwd });
+  runtimeView.current = { settingsOpen, cwd };
   const draftKey = activeId || `new:${sessionPathKey(cwd)}`;
   const getDraft = (key: string) => drafts.current[key] ??= createDraft<ComposerAttachment>();
   const composerDraft = getDraft(draftKey);
@@ -205,11 +222,16 @@ export default function App() {
   const layoutKey = `${sidebar}:${inspector}:${desktopTab}`;
   const swarmEnabled = bootstrap.preferences.features?.swarm === true;
   useEffect(() => { if (!swarmEnabled && !booting) setInspector(value => value === 'swarm' ? null : value); }, [swarmEnabled, booting]);
-  const slashCommands = mergeCommandEntries(commandCatalog, [...(session?.state.availableCommands ?? []).filter((entry: CatalogEntry) => entry.name !== 'swarm' && entry.name !== genUIReviewCommand), ...(swarmEnabled ? [{ name: 'swarm', kind: 'slash', source: 'extension', description: bootstrap.preferences.language === 'zh' ? '打开 Swarm 协作面板或指定协作目标' : 'Open Swarm or enter a collaboration goal' } as CatalogEntry] : [])]);
+  const commandScope = JSON.stringify([cwd, session?.path ?? session?.state.sessionId ?? '']);
+  const [commandSnapshot, setCommandSnapshot] = useState<{ scope: string; entries: CatalogEntry[] }>();
+  const discoveredCommands = session?.state.availableCommands ?? configurationSession?.state.availableCommands ??
+    (commandSnapshot?.scope === commandScope ? commandSnapshot.entries : []);
+  const slashCommands = mergeCommandEntries([...commandCatalog, ...savedMenuEntries(bootstrap.preferences.inputMenus)], [...(discoveredCommands as CatalogEntry[]).filter((entry: CatalogEntry) => entry.name !== 'swarm' && entry.name !== genUIReviewCommand), ...(swarmEnabled ? [{ name: 'swarm', kind: 'slash', source: 'extension', description: bootstrap.preferences.language === 'zh' ? '打开 Swarm 协作面板或指定协作目标' : 'Open Swarm or enter a collaboration goal' } as CatalogEntry] : [])]);
   const pending = Object.values(sessions).flatMap(s => s.pending.map(question => ({ sessionId: s.id, title: s.title, question })));
   const showError = useCallback((value: unknown) => { if (value instanceof DOMException && value.name === 'AbortError') return; setError(value instanceof Error ? value.message : String(value)); }, []);
   const openDesktop = (tab: DesktopTab, selected = false) => {
     if (tab === 'side-questions' && !selected) {
+      setTangentTarget(undefined);
       setSelectedText(''); setSideQuestionSource(undefined); setSideQuestionThreadId(undefined); setSelectionNonce(value => value + 1);
     }
     setPage(null); setInspector(null); setDesktopTab(tab); setSettingsOpen(false);
@@ -251,14 +273,17 @@ export default function App() {
   }, [busy, liveBrowser?.id, liveBrowser?.tab, browserAnchor, session?.id, cwd, desktopTab, inspector, settingsOpen, page, terminalId]);
   abortRef.current = busy && session && !settingsOpen && !page && !commandsOpen ? () => { void rpc(session.id, 'abort').catch(showError); } : undefined;
   const replaceActiveId = (id: string) => { activeIdRef.current = id; commitActiveId(id); };
-  const setActiveId = (id: string) => { selectionRevision.current++; setTargetMessageId(''); replaceActiveId(id); };
+  const setActiveId = (id: string) => { setControlTarget(undefined); setGoalTarget(undefined); setTangentTarget(undefined); selectionRevision.current++; setTargetMessageId(''); replaceActiveId(id); };
   const activateRuntime = () => {
     if (!native) return;
     const revision = ++activationRevision.current;
     void lifecycle.run(async () => {
       if (revision !== activationRevision.current) return;
-      const current = settingsOpen && configurationSession ? lifecycle.current[configurationSession.id] : lifecycle.current[activeIdRef.current];
-      await request('session.activate', { id: current && !current.historyOnly ? current.id : null });
+      const active = lifecycle.current[activeIdRef.current];
+      const view = runtimeView.current;
+      // 重连期间旧连接会先消失，轮到激活时从会话表取得替代连接。
+      const current = view.settingsOpen ? lifecycle.configuration(active, view.cwd) : active;
+      await request('session.activate', { id: current && !current.historyOnly && !lifecycle.isReleased(current.id) ? current.id : null });
     }).catch(showError);
   };
   const newConversation = () => {
@@ -295,6 +320,16 @@ export default function App() {
         if (ids?.length) lifecycle.update(completed.id, value => ({ ...value, state: { ...value.state, desktopReviewMessageIds: [...new Set([...(value.state.desktopReviewMessageIds ?? []), ...ids])].slice(-128) } }));
       }
       sideQuestions.event(payload);
+      if (payload.event.type === 'desktop_plan_ready') {
+        const current = lifecycle.current[payload.sessionId];
+        if (current) void control<PlanReview>(current.id, 'plan', { op: 'status' }).then(plan => {
+          if (plan.text && !lifecycle.isReleased(current.id)) {
+            const messages = lifecycle.current[current.id]?.messages ?? [];
+            const anchor = messages.filter(message => message.role === 'toolResult' || message.role === 'tool').at(-1)?.id;
+            setPlanCards(cards => ({ ...cards, [sessionKey(current)]: { view: 'review', plan, argument: '', anchor } }));
+          }
+        }).catch(failure => { if (!lifecycle.isReleased(current.id)) showError(failure); });
+      }
       if (payload.event.type === 'extension_ui_request' && payload.event.method === 'set_editor_text') changeDraft(getDraft(payload.sessionId), payload.event.text ?? '');
       if (payload.event.type === 'agent_start') ranAt.current.set(payload.sessionId, Date.now());
       const settled = payload.event.type === 'session_settled';
@@ -467,10 +502,11 @@ export default function App() {
     if (!value.path) await lifecycle.refresh(value.id);
     return lifecycle.current[value.id] ?? value;
   };
-  const openConfigurationSession = () => lifecycle.run(() => {
+  const prepareConfigurationSession = () => {
     const source = lifecycle.configuration(lifecycle.current[activeIdRef.current], cwd);
     return prepareSession(false, { source, cwd, draftKey: `configuration:${sessionPathKey(cwd)}`, revision: selectionRevision.current, background: true });
-  });
+  };
+  const openConfigurationSession = () => lifecycle.run(prepareConfigurationSession);
   const reconnectSettingsSession = (forConfiguration = false) => lifecycle.run(async () => {
     const active = lifecycle.current[activeIdRef.current];
     const source = forConfiguration ? lifecycle.configuration(active, cwd) : active;
@@ -484,19 +520,24 @@ export default function App() {
   const loadSlashCommands = async () => {
     if (!cwd || !bootstrap.runtime) return;
     try {
-      const current = await openSession();
-      const result = await rpc(current.id, 'get_available_commands');
-      lifecycle.update(current.id, current => ({ ...current, state: { ...current.state, availableCommands: result.commands } }));
+      const revision = selectionRevision.current;
+      await lifecycle.run(async () => {
+        const current = await prepareConfigurationSession();
+        const result = await rpc<{ commands: CatalogEntry[] }>(current.id, 'get_available_commands');
+        if (revision !== selectionRevision.current) return;
+        setCommandSnapshot({ scope: commandScope, entries: result.commands });
+        lifecycle.update(current.id, view => ({ ...view, state: { ...view.state, availableCommands: result.commands } }));
+      });
     } catch (error) { showError(error); }
   };
   const openSettings = (tab = 'general', query = '') => {
     setModelPicker(false); setAttachmentMenu(false); setSettingsTab(tab); setSettingsQuery(query); setSettingsOpen(true);
   };
-  const sessionAction = async (value: SessionListEntry, action: SessionAction) => {
+  const sessionAction = async (value: SessionListEntry, action: SessionAction, confirmed = false) => {
     if (!value.path) return;
     const matches = Object.values(lifecycle.current).filter(current => current.path && sessionPathKey(current.path) === sessionPathKey(value.path));
     if (action === 'delete') {
-      if (matches.some(current => isSessionRunning(current) || current.pending.length || current.state.btwRecords?.some((record: Json) => (record.followUps?.at(-1) ?? record).status === 'running')) && !window.confirm(bootstrap.preferences.language === 'zh' ? '停止此会话及旁问，并移入回收站？' : 'Stop this conversation and its side questions, then move it to the Recycle Bin?')) return;
+      if (!confirmed && matches.some(current => isSessionRunning(current) || current.pending.length || current.state.btwRecords?.some((record: Json) => (record.followUps?.at(-1) ?? record).status === 'running')) && !window.confirm(bootstrap.preferences.language === 'zh' ? '停止此会话及旁问，并移入回收站？' : 'Stop this conversation and its side questions, then move it to the Recycle Bin?')) return;
       const result = await request('session.delete', { path: value.path });
       if (result.deleted) {
         for (const current of matches) { delete drafts.current[current.id]; lifecycle.remove(current.id); }
@@ -555,6 +596,10 @@ export default function App() {
       if (preserveDraft) throw new Error(bootstrap.preferences.language === 'zh' ? '当前发送尚未完成，请稍后重试。' : 'A message is being prepared. Please retry shortly.');
       return;
     }
+    text = text.replace(/^\s*\/force:([^\s/]+)/i, '/force $1');
+    const parsed = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+    const entry = parsed && resolveMenuToken(parsed[1], slashCommands.filter(item => ['slash', 'skill', 'extension', 'custom', 'mcp_prompt', 'file'].includes(item.kind ?? '')), bootstrap.preferences.inputMenus);
+    if (entry) text = text.replace(/^(\s*\/)[^\s/]+/, (_token, prefix) => prefix + entry.name);
     actionPending.current = 'send';
     const submission = captureDraft(preserveDraft ? createDraft<ComposerAttachment>(text) : composerDraft);
     const edit = submission.draft.edit;
@@ -579,9 +624,11 @@ export default function App() {
         return;
       }
       if (slash && !edit && !submission.attachments.length && !submission.references.length) {
-        const entry = slashCommands.find(item => item.kind === 'slash' && (item.name === slash[1] || item.aliases?.includes(slash[1])));
-        if (entry && navigateCommand(entry, slash[2] ?? '')) { if (acknowledgeDraft(submission)) showDraft(submission.draft); return; }
+        if (entry?.kind === 'slash' && navigateCommand(entry, slash[2] ?? '')) { if (acknowledgeDraft(submission)) showDraft(submission.draft); return; }
       }
+      const sessionCommand = entry && ['compact', 'handoff', 'stats', 'fast', 'advisor', 'prewalk', 'computer', 'ratchet'].includes(entry.name);
+      if (sessionCommand && (submission.attachments.length || submission.references.length)) throw Error(bootstrap.preferences.language === 'zh' ? '请从菜单单独运行此命令。附件和引用仍在草稿中。' : 'Run this command separately from the menu. Your attachments and references are still in the draft.');
+      if (sessionCommand && isSessionRunning(lifecycle.current[activeIdRef.current])) throw Error(bootstrap.preferences.language === 'zh' ? '请在当前任务结束后运行此命令。' : 'Wait for the current task to finish before running this command.');
       await lifecycle.run(async () => {
         const current = await prepareSession(true, target);
         if (current.historyOnly) throw Error(t.launchError);
@@ -664,6 +711,20 @@ export default function App() {
   };
   const recallLast = () => { const list = session?.messages ?? []; for (let i = list.length - 1; i >= 0; i--) if (list[i].role === 'user') { const prompt = parseReferencedPrompt(displayUserPrompt(messageText(list[i]))); changeDraft(composerDraft, prompt.body, composerDraft.attachments, prompt.references); return; } };
   const prepareCommand = (text: string) => { changeDraft(composerDraft, text); setPage(null); setSettingsOpen(false); requestAnimationFrame(() => textarea.current?.focus()); };
+  const chooseInputCommand = (command: string) => {
+    setAttachmentMenu(false); setModelPicker(false);
+    const name = command.slice(1);
+    const shortcut = slashCommands.find(entry => entry.resource && entry.name === name);
+    if (shortcut) { navigateCommand(shortcut); return; }
+    const builtin = slashCommands.find(entry => entry.name === name && isBuiltinSlashCommand(entry));
+    if (builtin && (isDesktopWorkflow(name) || commandControls.some(command => command === name) || ['tan', 'pause', 'debug', 'record', 'plan', 'plan-review'].includes(name))) {
+      navigateCommand(builtin); return;
+    }
+    if (composerDraft.text.trim() || composerDraft.attachments.length || composerDraft.references.length || composerDraft.edit) {
+      setStandalone({ command, draft: composerDraft.id });
+    } else prepareCommand(command + ' ');
+  };
+  const closeStandalone = () => { setStandalone(undefined); requestAnimationFrame(() => textarea.current?.focus()); };
   const reference = (value: string | ConversationReference[]) => { const additions = typeof value === 'string' ? [createMessageReference({ sessionId: session?.id, sessionPath: session?.path, sessionTitle: session?.title }, { id: `material:${crypto.randomUUID()}`, role: 'message', content: value })] : value; changeDraft(composerDraft, composerDraft.text, composerDraft.attachments, appendReferences(composerDraft.references, additions)); setSettingsOpen(false); requestAnimationFrame(() => textarea.current?.focus()); };
   const openSideQuestionThread = (id: string) => { setSelectedText(''); setSideQuestionSource(undefined); setSideQuestionThreadId(id); setSelectionNonce(value => value + 1); openDesktop('side-questions', true); };
   const selectionAction = (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => { if (action === 'quote') reference(context?.references ?? text); else { setSelectedText(text); setSideQuestionSource(context?.source); const reselect = reselectSideQuestion.current; setSideQuestionThreadId(action === 'btw' && reselect?.key === sideQuestionsKey ? reselect.id : undefined); reselectSideQuestion.current = undefined; setSelectionNonce(value => value + 1); openDesktop(action === 'note' ? 'notes' : 'side-questions', true); } };
@@ -723,7 +784,75 @@ export default function App() {
       await rpc(current.id, 'prompt', { message: '/retry' });
     }); } catch (error) { showError(error); } finally { actionPending.current = false; setMessageAction(false); activateRuntime(); }
   };
+  const openWorkflow = (command: DesktopWorkflow, argument: string) => {
+    const revision = selectionRevision.current;
+    void lifecycle.run(async () => {
+      const current = await prepareSession();
+      if (selectionRevision.current === revision) setWorkflowTarget({ id: current.id, command, argument });
+    }).catch(showError);
+  };
   const navigateCommand = (entry: CatalogEntry, args = ''): boolean => {
+    if (entry.resource === 'mcp' || entry.resource === 'plugins') { openSettings(entry.resource, entry.resourceId); return true; }
+    const builtin = isBuiltinSlashCommand(entry);
+    const argument = args.trim();
+    if (builtin && entry.name === 'record') { setRecordOpen(true); return true; }
+    if (builtin && (entry.name === 'plan' || entry.name === 'plan-review')) {
+      const revision = selectionRevision.current;
+      void lifecycle.run(async () => {
+        const current = await prepareSession();
+        const plan = await control<PlanReview>(current.id, 'plan', { op: 'status' });
+        if (revision !== selectionRevision.current) return;
+        const key = sessionKey(current);
+        setSettingsOpen(false); setPage(null);
+        setPlanCards(cards => {
+          const previous = cards[key];
+          const visible = plan.text || !previous?.plan.approved || entry.name === 'plan' ? plan : previous.plan;
+          return { ...cards, [key]: { plan: visible, view: entry.name === 'plan' ? 'draft' : 'review', argument,
+            anchor: visible.revision === previous?.plan.revision ? previous?.anchor : undefined } };
+        });
+        setPinNonce(value => value + 1);
+      }).catch(showError);
+      return true;
+    }
+    if (builtin && (commandControls.some(command => command === entry.name) || entry.name === 'tan' || entry.name === 'pause' || entry.name === 'memory' && /^mm(?:\s|$)/i.test(argument) || entry.name === 'session' && argument === 'delete')) {
+      const revision = selectionRevision.current;
+      const active = lifecycle.current[activeIdRef.current] ?? session;
+      const command = entry.name === 'session' ? 'delete' : entry.name === 'memory' ? 'mental_models' : entry.name as CommandControl;
+      if (command === 'delete') {
+        if (active?.path) setControlTarget({ id: active.id, command, argument });
+        else showError(bootstrap.preferences.language === 'zh' ? '选择要删除的已保存会话。' : 'Select a saved conversation to delete.');
+        return true;
+      }
+      void lifecycle.run(async () => {
+        const current = await prepareSession(false, { source: active, cwd, draftKey, revision });
+        if (revision !== selectionRevision.current) return;
+        setSettingsOpen(false); setPage(null);
+        if (entry.name === 'pause') { setPauseTargets(value => ({ ...value, [current.id]: true })); openInspector('agents'); }
+        else if (entry.name === 'tan') { setTangentTarget({ id: current.id, argument }); openDesktop('side-questions', true); }
+        else setControlTarget({ id: current.id, command, argument: command === 'mental_models' ? argument.replace(/^mm\s*/i, '') : argument });
+      }).catch(showError);
+      return true;
+    }
+    if (builtin && isDesktopWorkflow(entry.name)) {
+      openWorkflow(entry.name, args.trim());
+      return true;
+    }
+    if (builtin && entry.name === 'memory') { openSettings('memory', argument); return true; }
+    if (builtin && entry.name === 'goal') {
+      const revision = selectionRevision.current;
+      const argument = args.trim();
+      void lifecycle.run(async () => {
+        const current = await prepareSession();
+        if (/^(pause|resume|drop)$/i.test(argument)) {
+          await rpc(current.id, 'goal', { op: argument.toLowerCase() });
+          return;
+        }
+        const objective = /^show$/i.test(argument) ? '' : argument.replace(/^set(?:\s+|$)/i, '');
+        const budget = /^budget(?:\s|$)/i.test(argument) ? argument.replace(/^budget\s*/i, '') : undefined;
+        if (selectionRevision.current === revision) setGoalTarget({ id: current.id, objective: budget === undefined ? objective : '', budget });
+      }).catch(showError);
+      return true;
+    }
     const route = resolveCommand(entry, args);
     if (route.kind === 'prompt') return false;
     setPage(null);
@@ -744,11 +873,17 @@ export default function App() {
     }
     const surface = route.surface;
     if (surface?.startsWith('settings:')) { void openSettings(surface.slice('settings:'.length)); return true; }
+    if (surface === 'side-questions') { openDesktop('side-questions'); return true; }
     if (surface === 'models') { void toggleModels(); return true; }
     if (surface === 'context') {
       setSettingsOpen(false);
-      if (session) setContextTarget(sessionKey(session));
-      else run(async current => { setContextTarget(sessionKey(current)); });
+      const openContext = (current: SessionView) => {
+        const key = sessionKey(current);
+        setDebugTarget(entry.name === 'debug' ? key : undefined);
+        setContextTarget(key);
+      };
+      if (session && (entry.name !== 'debug' || !session.historyOnly)) openContext(session);
+      else run(async current => { openContext(current); });
       return true;
     }
     const panels: Record<string, InspectorTab> = { review: 'review', agents: 'agents', tasks: 'tasks', tree: 'tree' };
@@ -771,8 +906,20 @@ export default function App() {
   const committedTranscriptActions = useRef(transcriptActions);
   useLayoutEffect(() => { committedTranscriptActions.current = transcriptActions; });
   // 草稿击键不重新渲染消息列表；交互仍读取最近一次提交的草稿、附件与会话状态。
-  const transcript = useMemo(() => session?.messages.length ? <Transcript
+  const currentPlan = contextKey ? planCards[contextKey] : undefined;
+  const updatePlan = (key: string, state?: PlanCardState) => setPlanCards(cards => ({ ...cards, [key]: state }));
+  const sendCommandPrompt = async (id: string, message: string, desktopSessionId?: string, desktopForceTool?: string) => {
+    const result = await rpc(id, 'prompt', { message, desktopSessionId, desktopForceTool });
+    if (desktopForceTool && result?.agentInvoked === false) throw Error(bootstrap.preferences.language === 'zh' ? '消息未开始执行，输入已保留。' : 'The message did not start. Your input is still available.');
+    lifecycle.update(id, value => ({ ...value, hidden: false }));
+    await lifecycle.refresh(id, true, t.newTitle);
+  };
+  const transcript = useMemo(() => session && (session.messages.length || currentPlan) ? <Transcript
     key={sessionKey(session)} restoreKey={sessionKey(session)} pinNonce={pinNonce}
+    planCard={currentPlan ? { anchor: currentPlan.anchor, element: <PlanCard key={currentPlan.plan.revision ?? 'draft'} id={session.id}
+      card={currentPlan} running={busy} language={bootstrap.preferences.language}
+      change={state => updatePlan(sessionKey(session), state)} close={() => updatePlan(sessionKey(session))}
+      send={text => sendCommandPrompt(session.id, text, session.state.sessionId)} /> } : undefined}
     showTurns={bootstrap.preferences.showTurnNumber !== false} targetMessageId={targetMessageId}
     showDebugMessages={bootstrap.preferences.features?.debugMessages === true}
     onSelection={(...args) => committedTranscriptActions.current.selectionAction(...args)}
@@ -785,7 +932,7 @@ export default function App() {
     loadEarlier={session.nextCursor ? () => committedTranscriptActions.current.earlier() : undefined}
     loadLater={session.afterCursor ? () => committedTranscriptActions.current.later() : undefined}
     loadingEarlier={historyPageLoading?.id === session.id && historyPageLoading.revision === selectionRevision.current}
-  /> : null, [session, pinNonce, bootstrap.preferences, targetMessageId, sideQuestionThreads, cwd, t, busy, sending, messageAction, historyPageLoading, selectionRevision.current]);
+  /> : null, [session, pinNonce, bootstrap.preferences, targetMessageId, sideQuestionThreads, cwd, t, busy, sending, messageAction, historyPageLoading, selectionRevision.current, currentPlan]);
   return <LinkTargets cwd={cwd} language={bootstrap.preferences.language} onOpenFile={(path, line) => { setOpenFile({ path, line, nonce: Date.now() }); openDesktop('editor'); }} onOpenUrl={url => { setBrowserTarget({ url, scope: browserScope }); openDesktop('browser'); }}><div className={`window-frame${sidebar ? '' : ' sidebar-hidden'}`}>
     <WindowChrome language={bootstrap.preferences.language} sidebar={sidebar} sidebarLabel={sidebar ? t.collapse : t.expand} sidebarDisabled={!!terminalId} toggleSidebar={() => setSidebar(value => !value)} />
     <div className="app-shell">
@@ -807,7 +954,7 @@ export default function App() {
           <h1>{settingsOpen ? t.settings : desktopLabel(page === 'schedules' ? 'schedules' : 'library', bootstrap.preferences.language)}</h1>
         </div>
       </WindowSlot>}
-      {settingsOpen ? <Suspense fallback={<PageSkeleton label={t.loading} />}><Settings key={`${settingsTab}:${settingsQuery}`} initialQuery={settingsQuery} initialTab={settingsTab} cwd={cwd} reconnectSession={cwd && bootstrap.runtime ? () => reconnectSettingsSession(true) : undefined} bootstrap={bootstrap} t={t} sessionId={configurationSession?.id} ensureSession={cwd && bootstrap.runtime ? () => openConfigurationSession().then(current => current.id) : undefined} update={setBootstrap} onError={showError} /></Suspense> : page ? <Suspense fallback={<PageSkeleton label={t.loading} />}><LibraryPage page={page} cwd={cwd} language={bootstrap.preferences.language} externalEnabled={bootstrap.preferences.features?.externalSessions === true} onError={showError} onOpen={(summary, messageId) => { setPage(null); const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onReference={value => { reference(value); setPage(null); }} onSessionAction={sessionAction} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} /></Suspense> : <>
+      {settingsOpen ? <Suspense fallback={<PageSkeleton label={t.loading} />}><Settings commands={slashCommands} key={`${settingsTab}:${settingsQuery}`} initialQuery={settingsQuery} initialTab={settingsTab} cwd={cwd} reconnectSession={cwd && bootstrap.runtime ? () => reconnectSettingsSession(true) : undefined} bootstrap={bootstrap} t={t} sessionId={configurationSession?.id} ensureSession={cwd && bootstrap.runtime ? () => openConfigurationSession().then(current => current.id) : undefined} update={setBootstrap} onError={showError} /></Suspense> : page ? <Suspense fallback={<PageSkeleton label={t.loading} />}><LibraryPage page={page} cwd={cwd} language={bootstrap.preferences.language} externalEnabled={bootstrap.preferences.features?.externalSessions === true} onError={showError} onOpen={(summary, messageId) => { setPage(null); const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onReference={value => { reference(value); setPage(null); }} onSessionAction={sessionAction} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} /></Suspense> : <>
         <WindowSlot inert={!!terminalId}>
           <div className="header-location">
             <Folder size={15} /><button onClick={addProject}>{project?.name ?? t.openProject}</button>
@@ -845,7 +992,7 @@ export default function App() {
           </div>
         </WindowSlot>
         {error && <div className="error-banner" role="alert"><CircleHelp size={16} /><span>{localizeError(error, bootstrap.preferences.language)}</span><button className="icon-button" title={t.dismiss} onClick={() => setError('')}><X size={15} /></button></div>}
-        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} browserTarget={browserTarget?.scope === browserScope ? browserTarget : undefined} browserPreview={browserPreview} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onReselectSideQuestion={id => { reselectSideQuestion.current = id ? { key: sideQuestionsKey, id } : undefined; }} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={openDesktop} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={desktopTab === 'side-questions' ? ensureSideQuestionSession : openSession} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector onTab={openInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
+        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools tangent={tangentTarget?.id === session?.id ? tangentTarget : undefined} onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} browserTarget={browserTarget?.scope === browserScope ? browserTarget : undefined} browserPreview={browserPreview} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onReselectSideQuestion={id => { reselectSideQuestion.current = id ? { key: sideQuestionsKey, id } : undefined; }} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={openDesktop} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={desktopTab === 'side-questions' ? ensureSideQuestionSession : openSession} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector controls={session && pauseTargets[session.id] ? <PauseControls key={session.id} id={session.id} language={bootstrap.preferences.language} close={() => setPauseTargets(value => ({ ...value, [session.id]: false }))} /> : undefined} onTab={openInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
           {transcript ?? <div className="welcome">
             <div className="welcome-content">
               <svg className="welcome-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
@@ -874,18 +1021,21 @@ export default function App() {
             <AttachmentDropZone language={bootstrap.preferences.language} disabled={sending || (messageAction && actionPending.current === 'edit')} busy={preparingAttachments > 0} addFiles={addAttachmentFiles} addPaths={addAttachmentPaths} addPrepared={addPreparedAttachments} onError={showError}><div className={`composer ${busy ? 'is-busy' : ''}`}>
               {attachments.length > 0 && <ComposerAttachments items={attachments} language={bootstrap.preferences.language} disabled={sending || (messageAction && actionPending.current === 'edit')} name={attachmentName} remove={removeAttachment} />}
               {composerDraft.edit && <div className="composer-edit-status"><span>{t.editMessage}</span><button className="quiet-button" type="button" disabled={sending} onClick={cancelEdit}>{t.cancel}</button></div>}
-              <ComposerReferences references={references} onRemove={id => changeDraft(composerDraft, composerDraft.text, composerDraft.attachments, composerDraft.references.filter(value => value.id !== id))} /><ComposerInput key={composerDraft.id} textareaRef={textarea} value={draft} onChange={text => changeDraft(composerDraft, text)} onSend={() => void send()} onRecall={recallLast} commands={slashCommands} language={bootstrap.preferences.language} onCommandsOpen={() => void loadSlashCommands()} disabled={messageAction && actionPending.current === 'edit'} cwd={cwd} t={t} />
+              {standalone?.draft === composerDraft.id && <CommandEntry key={standalone.command} command={standalone.command} language={bootstrap.preferences.language} cancel={closeStandalone} run={text => send(text, true)} />}
+               <ComposerReferences references={references} onRemove={id => changeDraft(composerDraft, composerDraft.text, composerDraft.attachments, composerDraft.references.filter(value => value.id !== id))} /><ComposerInput key={composerDraft.id} textareaRef={textarea} value={draft} onChange={text => changeDraft(composerDraft, text)} onSend={() => void send()} onRecall={recallLast} commands={slashCommands} overrides={bootstrap.preferences.inputMenus?.slash} openResource={entry => navigateCommand(entry)} language={bootstrap.preferences.language} onCommandsOpen={() => void loadSlashCommands()} disabled={messageAction && actionPending.current === 'edit'} cwd={cwd} t={t} />
               <div className="composer-toolbar"><input className="visually-hidden" type="file" tabIndex={-1} accept="image/*" multiple ref={fileInput} onChange={event => { const input = event.currentTarget; void addAttachmentFiles(Array.from(input.files ?? [])).catch(showError); input.value = ''; }} />
                 <div className="attachment-control" ref={attachmentControl} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setAttachmentMenu(false); }}>
-                  <button ref={addButton} disabled={messageAction && actionPending.current === 'edit'} className="icon-button" title={t.addContent} aria-haspopup="menu" aria-expanded={attachmentMenu} aria-controls={attachmentMenu ? 'attachment-menu' : undefined} onClick={() => { setAttachmentMenu(value => !value); setModelPicker(false); }}><Plus size={18} /></button>
+                  <button ref={addButton} disabled={messageAction && actionPending.current === 'edit'} className="icon-button" title={t.addContent} aria-haspopup="menu" aria-expanded={attachmentMenu} aria-controls={attachmentMenu ? 'attachment-menu' : undefined} onClick={() => { if (!attachmentMenu && Object.keys(bootstrap.preferences.inputMenus?.plus ?? {}).some(id => id.includes('/'))) void loadSlashCommands(); setAttachmentMenu(value => !value); setModelPicker(false); }}><Plus size={18} /></button>
                   <MotionPresence open={attachmentMenu}><div id="attachment-menu" className="attachment-menu ui-menu" role="menu" aria-label={t.addContent} onKeyDown={event => {
                     const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
                     const index = items.indexOf(document.activeElement as HTMLButtonElement);
                     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus(); }
                   }}>
-                    <button role="menuitem" onClick={() => { setAttachmentMenu(false); addButton.current?.focus(); fileInput.current?.click(); }}><ImagePlus size={16} />{t.addImage}</button>
-                    <button role="menuitem" disabled={!native} title={!native ? t.nativeOnly : undefined} onClick={() => void attachPath(false)}><FilePlus2 size={16} />{t.attachFile}</button>
-                    <button role="menuitem" disabled={!native} title={!native ? t.nativeOnly : undefined} onClick={() => void attachPath(true)}><FolderPlus size={16} />{t.attachFolder}</button>
+                    <PlusMenu commands={slashCommands} overrides={bootstrap.preferences.inputMenus?.plus} language={bootstrap.preferences.language} choose={chooseInputCommand} configure={() => openSettings('inputMenus')} openSettings={openSettings} attachments={[
+                      { label: t.addImage, pick: () => { setAttachmentMenu(false); addButton.current?.focus(); fileInput.current?.click(); } },
+                      { label: t.attachFolder, disabled: !native, pick: () => void attachPath(true) },
+                      { label: t.attachFile, disabled: !native, pick: () => void attachPath(false) },
+                    ]} />
                   </div></MotionPresence>
                 </div>
                 <div className="model-control" ref={modelControl}><button ref={modelButton} className="model-button" aria-haspopup="dialog" aria-expanded={modelPicker} disabled={!cwd || !bootstrap.runtime} onClick={toggleModels}>{session?.state.model?.name ?? session?.state.model?.id ?? t.chooseModel}<ChevronDown size={12} /></button><MotionPresence open={modelPicker}><ModelPicker models={models} loading={modelsLoading} error={modelsError} warning={modelsWarning} current={session?.state.model} language={bootstrap.preferences.language} t={t} refresh={() => void loadModels(true)} choose={chooseModel} /></MotionPresence></div>
@@ -900,6 +1050,17 @@ export default function App() {
       {settingsOpen && pending.length > 0 && <div className="settings-question"><Question key={pending[0].sessionId + ":" + pending[0].question.id} question={pending[0].question} draft={questionDraft(sessions[pending[0].sessionId], pending[0].question)} change={update => lifecycle.update(pending[0].sessionId, current => updateQuestionDraft(current, pending[0].question.id, update))} language={bootstrap.preferences.language} t={t} answer={response => answer(pending[0].sessionId, response)} /></div>}{settingsOpen && error && <div className="error-toast" role="alert"><span>{localizeError(error, bootstrap.preferences.language)}</span><button className="icon-button" title={t.dismiss} onClick={() => setError("")}><X size={15} /></button></div>}
     </main>
     <Suspense fallback={null}><MotionPresence open={commandsOpen}><CommandPalette language={bootstrap.preferences.language} onSessionChanged={id => lifecycle.refresh(id, true, t.newTitle)} ensureSession={async () => (await openSession()).id} navigate={navigateCommand} t={t} cwd={cwd} sessionId={session && !session.historyOnly ? session.id : undefined} close={() => setCommandsOpen(false)} send={prepareCommand} onError={showError} /></MotionPresence></Suspense>
-    {session && <Suspense fallback={null}><MotionPresence open={contextTarget === contextKey}><ContextInspector key={`${contextKey}:${session.id}:${session.historyOnly}`} session={session} language={bootstrap.preferences.language} close={() => { setContextTarget(null); textarea.current?.focus(); }} /></MotionPresence></Suspense>}
+    {workflowTarget && <WorkflowControls key={workflowTarget.id + workflowTarget.command} {...workflowTarget} language={bootstrap.preferences.language} close={() => { setWorkflowTarget(undefined); textarea.current?.focus(); }} />}
+    {goalTarget && <GoalControls key={goalTarget.id} sessionId={goalTarget.id} initialObjective={goalTarget.objective} initialBudget={goalTarget.budget} language={bootstrap.preferences.language} close={() => { setGoalTarget(undefined); textarea.current?.focus(); }} />}
+    {recordOpen && <RecordingDock language={bootstrap.preferences.language} close={() => setRecordOpen(false)} />}
+    {controlTarget && session?.id === controlTarget.id && <CommandControls
+      key={`${controlTarget.id}:${controlTarget.command}`} {...controlTarget}
+      language={bootstrap.preferences.language} running={busy} sessionTitle={session.title}
+      close={() => { setControlTarget(value => value === controlTarget ? undefined : value); requestAnimationFrame(() => textarea.current?.focus()); }}
+      send={(message, tool) => sendCommandPrompt(session.id, message, session.state.sessionId, tool)}
+      remove={async () => { if (session.path) await sessionAction({ ...session, path: session.path }, 'delete', true); }}
+      openFile={(path, root) => { setOpenFile({ path, root, nonce: Date.now() }); openDesktop('editor'); }}
+      openBrowser={url => { setBrowserTarget({ url, scope: browserScope }); openDesktop('browser'); }} />}
+    {session && <Suspense fallback={null}><MotionPresence open={contextTarget === contextKey}><ContextInspector key={`${contextKey}:${session.id}:${session.historyOnly}`} session={session} debug={debugTarget === contextKey} language={bootstrap.preferences.language} close={() => { setDebugTarget(undefined); setContextTarget(null); textarea.current?.focus(); }} /></MotionPresence></Suspense>}
   </div></div></LinkTargets>;
 }

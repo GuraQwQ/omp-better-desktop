@@ -2,6 +2,7 @@ import type { Language } from './types';
 
 // 仅翻译上游已知的界面文案；配置值、代理提示词和用户自定义文本保持原值。
 const nativeTextZh: Record<string, string> = {
+  'Already on the latest version': '已经是最新版本',
   'Fast scout for exploratory codebase research, rapid code analysis, and broad pattern searches; returns compressed context for handoff.': '快速探索代码库、分析代码并搜索相关模式，返回精简结果供后续任务使用。',
   'Code review specialist for quality/security analysis': '审查代码质量与安全问题的专业代理。',
   'Read-only security specialist for evidence-backed repository vulnerability discovery': '以只读方式调查仓库漏洞，并提供可核验的证据。',

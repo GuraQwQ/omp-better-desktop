@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { File, RefreshCw, X } from 'lucide-react';
 import { request, rpc } from '../lib/bridge';
 import { localizeError, statusText, type Copy } from '../lib/i18n';
@@ -17,7 +17,7 @@ import SwarmPanel from './SwarmPanel';
 import type { SessionUpdater } from '../lib/agents-state';
 
 export type InspectorTab = 'review' | 'files' | 'context' | 'agents' | 'swarm' | 'tasks' | 'tree';
-export default function Inspector({ tab, session, cwd, t, language, onError, close, onTab, send, onSessionChanged, swarmEnabled, showDebugMessages, onSessionUpdate, focusAgentId, onAgentFocused }: { tab: InspectorTab; session?: SessionView; cwd: string; t: Copy; language: Language; onError: (error: unknown) => void; close: () => void; onTab: (tab: InspectorTab) => void; send: (text: string) => void; onSessionChanged: () => Promise<void>; swarmEnabled?: boolean; showDebugMessages?: boolean; onSessionUpdate?: SessionUpdater; focusAgentId?: string; onAgentFocused?: () => void }) {
+export default function Inspector({ controls, tab, session, cwd, t, language, onError, close, onTab, send, onSessionChanged, swarmEnabled, showDebugMessages, onSessionUpdate, focusAgentId, onAgentFocused }: { controls?: ReactNode; tab: InspectorTab; session?: SessionView; cwd: string; t: Copy; language: Language; onError: (error: unknown) => void; close: () => void; onTab: (tab: InspectorTab) => void; send: (text: string) => void; onSessionChanged: () => Promise<void>; swarmEnabled?: boolean; showDebugMessages?: boolean; onSessionUpdate?: SessionUpdater; focusAgentId?: string; onAgentFocused?: () => void }) {
   const fileMenu = useTargetMenu();
   const [data, setData] = useState<any>(null);
   const [file, setFile] = useState('');
@@ -78,6 +78,7 @@ export default function Inspector({ tab, session, cwd, t, language, onError, clo
       {(['review', 'files', 'agents', 'swarm', 'tasks', 'tree'] as const).filter(value => value !== 'swarm' || swarmEnabled).map(value => <button key={value} aria-pressed={tab === value} onClick={() => onTab(value)}>{t[value]}</button>)}
     </nav>
     <div className="inspector-body">
+    {tab === 'agents' && controls}
     {tab === 'review' ? <>
       <div className="review-scope"><span>{t.reviewScope}</span><Select label={t.reviewScope} value={selectedTurn?.id ?? 'workspace'} options={[{ value: 'workspace', label: t.workspaceChanges }, ...turns.slice().reverse().map(turn => ({ value: turn.id, label: turn.ordinal === null ? t.earlierTurn : `${t.turnLabel} ${turn.title.slice(0, 60) || turn.ordinal}` }))]} onChange={value => setSelection({ key: scopeKey, value })} /></div>
       {selectedTurn ? <div className="turn-review" key={`${scopeKey}:${selectedTurn.id}`}><p className="turn-review-caption">{t.turnChanges}</p>{selectedTurn.messages.length ? selectedTurn.messages.map((message, index) => {

@@ -26,7 +26,7 @@ async function download(url) {
   return response;
 }
 
-async function installMattSource(root, complete) {
+async function installMattSource(root, complete, progress) {
   const directory = path.join(root, complete ? 'community/grill-me-marketplace' : 'community/grill-me');
   const receiptPath = path.join(directory, 'installation.json');
   let receipt = await readJson(receiptPath);
@@ -34,9 +34,11 @@ async function installMattSource(root, complete) {
   if (receipt && (!/^[a-f0-9]{40}$/.test(receipt.revision) || !Array.isArray(receipt.files) || !receipt.files.includes(main) || !receipt.files.includes('LICENSE'))) throw Error('grilling 安装记录不完整，请保留本地修改后移开 installation.json 再重试。');
   if (receipt && (await Promise.all(receipt.files.map(file => exists(inside(directory, file))))).every(Boolean)) return directory;
 
+  progress('downloading');
   const revision = receipt?.revision ?? (await (await download('https://api.github.com/repos/mattpocock/skills/commits/main')).json()).sha;
   if (!/^[a-f0-9]{40}$/.test(revision)) throw Error('无法确认 grilling 的上游版本，请重试。');
   const archive = await (await download(`https://codeload.github.com/mattpocock/skills/tar.gz/${revision}`)).arrayBuffer();
+  progress('installing');
   const entries = await new Bun.Archive(archive).files();
   const files = new Map();
   for (const [name, file] of entries) {
@@ -85,7 +87,7 @@ async function run(executable, args, directory, env, label = '社区能力') {
   if (status !== 0) throw Error(`${label}安装或检查失败，可重试：${(stderr || stdout).trim().slice(-4000) || `退出码 ${status}`}`);
   return stdout.trim();
 }
-async function installPlugin(root, runtime, id) {
+async function installPlugin(root, runtime, id, progress) {
   const definition = plugins[id];
   const directory = path.join(root, 'community', id);
   await fs.mkdir(directory, { recursive: true });
@@ -93,6 +95,7 @@ async function installPlugin(root, runtime, id) {
   for (const folder of [env.TEMP, env.BUN_INSTALL_CACHE_DIR, env.HOME, env.APPDATA, env.LOCALAPPDATA]) await fs.mkdir(folder, { recursive: true });
   // OMP 命令使用编译入口，只有其 npm 子进程再切换到随包 Bun。
   env.BUN_BE_BUN = '0';
+  if (id === 'ponytail') env.npm_config_registry = 'https://registry.npmjs.org/';
   const invoke = args => run(runtime, ['plugin', ...args], directory, env);
   const listed = () => invoke(['list', '--json']).then(JSON.parse);
   const select = value => id === 'ponytail'
@@ -104,8 +107,9 @@ async function installPlugin(root, runtime, id) {
       const name = (process.env.OMP_PROFILE !== undefined ? process.env.OMP_PROFILE : process.env.PI_PROFILE)?.trim();
       const profile = name && name !== 'default' ? name : undefined;
       const registry = await readJson(path.join(root, 'omp', ...(profile ? ['profiles', profile] : []), 'marketplaces.json'));
-      if (!registry?.marketplaces?.some(market => market.name === 'mattpocock')) await invoke(['marketplace', 'add', await installMattSource(root, true)]);
+      if (!registry?.marketplaces?.some(market => market.name === 'mattpocock')) await invoke(['marketplace', 'add', await installMattSource(root, true, progress)]);
     }
+    progress(id === 'ponytail' ? 'downloading_and_installing' : 'installing');
     await invoke(['install', definition.source, ...(definition.marketplace ? ['--scope', 'user'] : [])]);
     plugin = select(await listed());
   }
@@ -140,12 +144,14 @@ async function codegraphConfiguration(root, directory) {
   delete env.BUN_BE_BUN;
   return { name: 'codegraph', config: { type: 'stdio', command, args: [...args, 'serve', '--mcp'], env }, installed: true };
 }
-async function installCodegraph(root, runtime) {
+async function installCodegraph(root, runtime, progress) {
   const directory = path.join(root, 'community/codegraph');
   const env = environment(root, directory);
   for (const folder of [directory, env.BUN_INSTALL_CACHE_DIR, env.TEMP, env.HOME, env.APPDATA, env.LOCALAPPDATA]) await fs.mkdir(folder, { recursive: true });
   const current = await codegraphConfiguration(root, directory);
   if (current) return current;
+  progress('downloading_and_installing');
+  env.npm_config_registry = 'https://registry.npmjs.org/';
   const packagePath = path.join(directory, 'package.json');
   let manifest = await readJson(packagePath);
   if (!manifest) {
@@ -235,22 +241,23 @@ async function installBrowse(root) {
     },
   } };
 }
-export async function installCommunity({ root, runtime = process.execPath, id, format }) {
+export async function installCommunity({ root, runtime = process.execPath, id, format }, progress = () => {}) {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw Error('社区安装数据目录必须是绝对路径。');
   if (process.platform === 'win32' && /^C:\\$/i.test(path.parse(root).root)) throw Error('请先选择非 C 盘的数据目录，再安装社区能力。');
-  if (format === 'plugin' && Object.hasOwn(plugins, id)) return installPlugin(root, runtime, id);
-  if (id === 'grill-me' && format === 'skill') return { paths: [path.join(await installMattSource(root, false), 'skills/grilling/SKILL.md')], installed: true };
-  if (id === 'codegraph' && format === 'mcp') return installCodegraph(root, runtime);
+  if (format === 'plugin' && Object.hasOwn(plugins, id)) return installPlugin(root, runtime, id, progress);
+  if (id === 'grill-me' && format === 'skill') return { paths: [path.join(await installMattSource(root, false, progress), 'skills/grilling/SKILL.md')], installed: true };
+  if (id === 'codegraph' && format === 'mcp') return installCodegraph(root, runtime, progress);
   if (id === 'browse' && format === 'mcp') return installBrowse(root);
   throw Error('未知的社区能力或安装格式。');
 }
 
 if (import.meta.main) {
+  const send = data => process.stdout.write(JSON.stringify(data) + '\n');
   try {
-    const value = await installCommunity(JSON.parse(await Bun.stdin.text()));
-    process.stdout.write(JSON.stringify({ ok: true, value }) + '\n');
+    const value = await installCommunity(JSON.parse(await Bun.stdin.text()), progress => send({ progress }));
+    send({ ok: true, value });
   } catch (error) {
-    process.stdout.write(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }) + '\n');
+    send({ ok: false, error: error instanceof Error ? error.message : String(error) });
     process.exitCode = 1;
   }
 }

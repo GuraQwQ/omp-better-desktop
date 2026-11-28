@@ -13,7 +13,7 @@ type WorktreeRequest = import('../lib/desktop-commands').DesktopRequestArgs<'wor
 type ShellRequest = import('../lib/desktop-commands').DesktopRequestArgs<'shell.open' | 'shell.rename' | 'shell.close'>;
 
 type Tab = 'search' | 'git' | 'worktrees' | 'editor' | 'terminals';
-type OpenFile = { path: string; line?: number; nonce?: number };
+type OpenFile = { path: string; line?: number; nonce?: number; root?: string };
 type Props = { cwd: string; language: Language; initialTab?: Tab; onProject?: (path: string) => void; onOpenFile?: (path: string, line?: number) => void; openFile?: OpenFile };
 type PanelProps = { cwd: string; language: Language };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -28,6 +28,7 @@ export default function WorkspaceTools({ cwd, language, initialTab = 'search', o
   const open = (path: string, line?: number) => { setTarget({ path, line, nonce: Date.now() }); setEditorVisited(true); setTab('editor'); onOpenFile?.(path, line); };
   useEffect(() => { setTab(initialTab); if (initialTab === 'editor') setEditorVisited(true); }, [initialTab]);
   useEffect(() => { if (openFile) { setTarget(openFile); setEditorVisited(true); setTab('editor'); } }, [openFile?.path, openFile?.line, openFile?.nonce]);
+  const editorRoot = target?.root ?? cwd;
   const tabs = [
     { id: 'search' as const, label: zh ? '搜索' : 'Search', icon: Search },
     { id: 'git' as const, label: 'Git', icon: GitCommitHorizontal },
@@ -41,7 +42,7 @@ export default function WorkspaceTools({ cwd, language, initialTab = 'search', o
     {tab === 'search' && <WorkspaceSearch key={cwd} cwd={cwd} language={language} open={open} />}
     {tab === 'git' && <WorkspaceGit key={cwd} cwd={cwd} language={language} open={open} />}
     {tab === 'worktrees' && <WorkspaceWorktrees key={cwd} cwd={cwd} language={language} onProject={onProject} />}
-    {editorVisited && <div className="workspace-tool-content" hidden={tab !== 'editor'}><WorkspaceEditor key={cwd} cwd={cwd} language={language} target={target} /></div>}
+    {editorVisited && <div className="workspace-tool-content" hidden={tab !== 'editor'}><WorkspaceEditor key={editorRoot} cwd={editorRoot} language={language} target={target} /></div>}
     {tab === 'terminals' && <WorkspaceTerminals key={cwd} cwd={cwd} language={language} />}
   </section>;
 }

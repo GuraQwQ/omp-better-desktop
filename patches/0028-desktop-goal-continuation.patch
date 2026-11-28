@@ -1,0 +1,14 @@
+diff --git a/packages/coding-agent/src/goals/settings.ts b/packages/coding-agent/src/goals/settings.ts
+--- a/packages/coding-agent/src/goals/settings.ts
++++ b/packages/coding-agent/src/goals/settings.ts
+@@ -29,7 +29,9 @@
+ export const cfgGoalContinuationModes = register({
+ 	id: "goal.continuationModes",
+ 	type: "array",
+-	default: GOAL_CONTINUATION_MODES_DEFAULT,
++	default: process.env.OMP_DESKTOP_MANAGED_RESOURCES === "1"
++		? [...GOAL_CONTINUATION_MODES_DEFAULT, "rpc"]
++		: GOAL_CONTINUATION_MODES_DEFAULT,
+ 	ui: {
+ 		tab: "tasks",
+ 		group: "Modes",

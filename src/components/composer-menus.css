@@ -1,0 +1,38 @@
+.input-menu-alias { margin-inline-start: 6px; font-size: 11px; color: var(--muted); font-weight: 400; }
+.slash-completion-copy strong .input-menu-alias { display: inline; }
+.input-menu-icon { object-fit: contain; flex-shrink: 0; }
+.attachment-menu { max-height: min(54vh, 360px); overflow-y: auto; }
+.attachment-menu > input { width: 100%; margin: 2px 0; }
+.attachment-menu > p { margin: 6px 9px; color: var(--muted); }
+.composer-menu-divider { border-top: 1px solid var(--line-soft); margin: 4px 0; }
+.attachment-menu .composer-menu-config { color: var(--secondary); }
+.composer-feature-entry > span { flex: 1; }
+.attachment-menu:has(.composer-feature-menu) { width: 275px; }
+.composer-feature-back { position: sticky; top: -5px; z-index: 1; display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; text-align: start; background: var(--surface-overlay); border-bottom: 1px solid var(--line-soft); }
+.composer-feature-menu section + section { border-top: 1px solid var(--line-soft); margin-top: 4px; }
+.composer-feature-menu h3 { margin: 7px 8px 2px; font-size: 11px; color: var(--muted); }
+.composer-feature-row { display: flex; align-items: center; }
+.composer-feature-row > button:first-child { position: relative; display: grid; gap: 2px; text-align: start; flex: 1; min-width: 0; padding: 5px 26px 5px 8px; border-radius: 5px; }
+.composer-feature-row small { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.composer-feature-row > button:first-child:hover { background: var(--hover); }
+.composer-feature-row > .quiet-button { font-size: 11px; }
+.feature-tip-progress { position: absolute; inset-inline-end: 6px; top: calc(50% - 8px); width: 16px; height: 16px; fill: none; stroke: var(--line); stroke-width: 1.8; }
+.feature-tip-progress circle:last-child { stroke: var(--accent); stroke-dasharray: 1; stroke-dashoffset: 1; transform: rotate(-90deg); transform-origin: center; animation: feature-tip-fill 420ms linear forwards; }
+@keyframes feature-tip-fill { to { stroke-dashoffset: 0; } }
+.feature-tip { position: fixed; z-index: 120; width: max-content; max-width: min(240px, calc(100vw - 16px)); padding: 7px 9px; border-radius: 7px; background: var(--surface-overlay); color: var(--text); box-shadow: var(--shadow); pointer-events: none; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
+:root[data-motion='reduced'] .feature-tip-progress circle:last-child { animation: none; stroke-dashoffset: .5; }
+@media (prefers-reduced-motion: reduce) { .feature-tip-progress circle:last-child { animation: none; stroke-dashoffset: .5; } }
+.composer-command-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border-bottom: 1px solid var(--line-soft); padding: 0 0 6px; }
+.composer-command-entry > input { flex: 1; min-width: 0; }
+.composer-command-entry > small { flex-basis: 100%; color: var(--danger); }
+
+
+.goal-controls { padding: 16px; max-height: calc(88vh - 16px); overflow: auto; }
+.goal-controls header { display: flex; align-items: center; justify-content: space-between; }
+.goal-controls h2 { margin: 0; }
+.goal-controls form, .goal-current { display: grid; gap: 8px; margin-block-start: 10px; }
+.goal-controls form > button { justify-self: start; }
+.workflow-controls form > small { color: var(--secondary); }
+.workflow-rule { display: grid; gap: 8px; margin-block-start: 12px; }
+.workflow-rule pre { max-height: 180px; overflow: auto; margin: 0; padding: 8px; white-space: pre-wrap; background: var(--code-surface); border-radius: 6px; }
+.workflow-rule > button { justify-self: start; }

@@ -2,12 +2,18 @@ use crate::{platform, storage};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Command, Stdio},
 };
 
-pub fn install(root: &Path, id: &str, format: &str, profile: &str) -> Result<Value, String> {
+pub fn install(
+    root: &Path,
+    id: &str,
+    format: &str,
+    profile: &str,
+    progress: impl Fn(&str),
+) -> Result<Value, String> {
     if !matches!(
         (id, format),
         ("ponytail", "plugin") | ("grill-me", "skill" | "plugin") | ("codegraph" | "browse", "mcp")
@@ -77,7 +83,7 @@ pub fn install(root: &Path, id: &str, format: &str, profile: &str) -> Result<Val
         .env("TMPDIR", root.join("cache/community/temp"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
     platform::hidden(&mut command);
     let mut child = command
         .spawn()
@@ -103,12 +109,22 @@ pub fn install(root: &Path, id: &str, format: &str, profile: &str) -> Result<Val
         let _ = child.wait();
         return Err(format!("无法写入社区安装请求：{error}"));
     }
-    let output = child
-        .wait_with_output()
+    let stdout = child.stdout.take().ok_or("无法读取社区安装进度。")?;
+    let mut result = None;
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if let Ok(frame) = serde_json::from_str::<Value>(&line) {
+            if let Some(stage) = frame["progress"].as_str() {
+                progress(stage);
+            } else if frame["ok"].is_boolean() {
+                result = Some(frame);
+            }
+        }
+    }
+    let status = child
+        .wait()
         .map_err(|error| format!("社区安装未能完成，可重试：{error}"))?;
-    let result: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "社区安装助手未返回有效结果，请重试。")?;
-    if !output.status.success() || result["ok"] != true {
+    let result = result.ok_or("社区安装助手未返回有效结果，请重试。")?;
+    if !status.success() || result["ok"] != true {
         return Err(result["error"]
             .as_str()
             .unwrap_or("社区安装未能完成，请重试。")

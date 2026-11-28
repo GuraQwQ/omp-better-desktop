@@ -60,7 +60,7 @@ The webview calls `invoke('desktop_command', { request })`. Requests have a stri
 
 MCP 与 SSH 使用资源自身的用户/项目作用域；第三方只读来源不提供删除。技能编辑仅作用于 OMP 托管技能。插件使用原生 `install`/本地链接和市场管理器，配置页按插件声明的 schema 生成。Hooks 可启停；命令、模板和记忆资源提供来源与内容浏览。
 
-桌面 RPC 与终端设置 `OMP_DESKTOP_MANAGED_RESOURCES=1`，技能和 MCP 的自动发现限定为 OMP 原生目录、托管技能与已启用的导入条目。“发现与导入”只有在用户点击操作后才扫描 `.agent/.agents`、Gemini、Claude、Codex、Trae、ZCode、CC Switch 以及用户指定目录。`desktop_manage {resource:'imports',action,args}` 支持 `sources/discover/list/install/update/repair/enable/disable/remove`。发现结果用于批量选择并导入，已导入资源在独立列表管理；导入默认启用，技能即时刷新，MCP 变更通过“应用到当前会话”重新连接生效。
+桌面 RPC 与终端设置 `OMP_DESKTOP_MANAGED_RESOURCES=1`。自动发现技能和 MCP 时读取 OMP 原生目录、托管技能、已启用的导入条目及 OMP 中启用的插件资源。“发现与导入”在用户发起扫描时检查 `.agent/.agents`、Gemini、Claude、Codex、Trae、ZCode、CC Switch 以及用户指定目录。`desktop_manage {resource:'imports',action,args}` 支持 `sources/discover/list/install/update/repair/enable/disable/remove`。发现结果用于批量选择并导入，已导入资源在独立列表管理。导入默认启用，技能即时刷新，MCP 变更通过“应用到当前会话”重新连接生效。
 
 技能复制完整目录与引用文件；MCP 从 JSON、TOML 或 CC Switch SQLite 解析所选服务，并保存独立的规范化配置副本；stdio 程序及其运行文件沿用明确显示的执行目录。已导入资源使用应用副本，来源移除后仍可使用；更新副本是显式操作。旧链接清单逐项迁移并校验内容，部分完成可重试；来源缺失的条目保留并提供重新选择来源恢复。移除只清理应用副本与登记，原始来源保持原样。
 

@@ -1,6 +1,6 @@
 import type { CatalogEntry, Json } from './types';
 
-const dynamicSources = new Set(['skill', 'extension', 'custom', 'mcp_prompt', 'file']);
+const dynamicSources = new Set(['skill', 'extension', 'custom', 'mcp_prompt', 'file', 'desktop_resource']);
 
 export function isBuiltinSlashCommand(entry: CatalogEntry): boolean {
   return entry.kind === 'slash' && !dynamicSources.has(entry.source ?? '');
@@ -8,7 +8,7 @@ export function isBuiltinSlashCommand(entry: CatalogEntry): boolean {
 
 const desktopSurfaces: Record<string, string> = {
     settings: 'settings:omp', setup: 'settings:providers', login: 'settings:providers', logout: 'settings:providers', model: 'models',
-    context: 'context', tools: 'context', todo: 'tasks',
+    context: 'context', tools: 'context', debug: 'context', todo: 'tasks', hotkeys: 'settings:shortcuts',
     git: 'review', hub: 'agents', tree: 'tree', branch: 'tree', fork: 'tree',
     resume: 'sessions', session: 'sessions',
     mcp: 'settings:mcp', extensions: 'settings:plugins', plugins: 'settings:plugins', marketplace: 'settings:plugins',
@@ -29,8 +29,9 @@ export function resolveCommand(entry: CatalogEntry, args = ''): CommandRoute {
     if (entry.name === 'new') return { kind: 'session', action: 'new' };
     if (entry.name === 'quit' || entry.name === 'exit') return { kind: 'session', action: 'close' };
     if (entry.name === 'restart') return { kind: 'session', action: 'restart' };
-    if (desktopSurfaces[entry.name]) return { kind: 'desktop', surface: desktopSurfaces[entry.name] };
+    if (Object.hasOwn(desktopSurfaces, entry.name)) return { kind: 'desktop', surface: desktopSurfaces[entry.name] };
   }
+  if (entry.name === 'btw' && !args.trim()) return { kind: 'desktop', surface: 'side-questions' };
   if (args.trim() && entry.name === 'btw') return { kind: 'rpc', command: 'btw', params: { question: args } };
   if (args.trim() && entry.name === 'queue') return { kind: 'rpc', command: 'follow_up', params: { message: args } };
   if (entry.rpc === false) return { kind: 'terminal', input: message };

@@ -1106,7 +1106,7 @@ export const settingsZh: Record<string, { label: string; description?: string; o
   },
   "live.voice": {
     "label": "实时语音音色",
-    "description": "Codex 支持的实时语音会话所用的音色",
+    "description": "实时语音会话使用的音色。自定义端点支持的音色可直接在配置文件中填写。",
     "options": {
       "arbor": "Arbor",
       "breeze": "Breeze",
@@ -1118,6 +1118,14 @@ export const settingsZh: Record<string, { label: string; description?: string; o
       "spruce": "Spruce",
       "vale": "Vale"
     }
+  },
+  "live.endpoint": {
+    "label": "实时语音端点",
+    "description": "输入兼容 OpenAI Realtime WebRTC 的服务基地址，例如 http://127.0.0.1:8080/v1。留空时使用 Codex。"
+  },
+  "live.apiKey": {
+    "label": "实时语音端点 API 密钥",
+    "description": "仅发送给实时语音端点的 Bearer 密钥。可填写密钥值、环境变量名或 !command。"
   },
   "tts.localVoice": {
     "label": "本地 TTS 音色",
