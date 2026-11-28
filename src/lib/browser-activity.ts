@@ -8,6 +8,11 @@ const tabId = (value: unknown) => {
   return typeof id === 'number' && Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined;
 };
 
+function reportedTab(tool: string, text: string) {
+  if (tool === 'execute') return tabId(/^tab:\s*([1-9]\d{0,9})(?=\s|$)/m.exec(text)?.[1]);
+  try { return tabId(JSON.parse(text)?.tab); } catch { return undefined; }
+}
+
 export function browserActivity(messages: Message[], anchor?: string | null) {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
@@ -20,10 +25,9 @@ export function browserActivity(messages: Message[], anchor?: string | null) {
     const browserCalls = calls.filter(({ name, args, mode }) => mode === 'execute' && browseServers.has(name.server) && (name.tool === 'execute' || name.tool === 'tabs' && args?.action === 'new'));
     const call = browserCalls.at(-1);
     if (!call) continue;
-    const reported = browserCalls.length === 1
-      ? tabId(/^(?:tab:\s*|\{\s*"tab"\s*:\s*)([1-9]\d{0,9})(?=\s|[,}]|$)/m.exec(messageText(message).slice(0, 2048))?.[1])
-      : undefined;
-    const tab = tabId(call.details?.structuredContent?.tab) ?? reported ?? tabId(call.args?.tab);
+    const raw = call.details?.rawContent?.[0];
+    const reported = raw?.type === 'text' && typeof raw.text === 'string' ? raw.text : browserCalls.length === 1 ? messageText(message) : '';
+    const tab = tabId(call.details?.structuredContent?.tab) ?? reportedTab(call.name.tool, reported.slice(0, 4096)) ?? tabId(call.args?.tab);
     return { id: message.toolCallId ?? message.id, tab };
   }
 }
