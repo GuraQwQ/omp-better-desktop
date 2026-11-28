@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, FileText, FolderOpen, Image } from 'lucide-react';
+import { ExternalLink, FileText, FolderOpen, Globe2, Image } from 'lucide-react';
 import { native, request } from '../lib/bridge';
 import { resolveLinkTarget, type LinkTarget } from '../lib/link-target';
 import type { Language } from '../lib/types';
@@ -22,7 +22,7 @@ export function TargetLink({ href, children, onClick, ...props }: AnchorHTMLAttr
   }}>{children}</a>;
 }
 
-export function LinkTargets({ cwd, language, onOpenFile, children }: { cwd: string; language: Language; onOpenFile: (path: string, line?: number) => void; children: ReactNode }) {
+export function LinkTargets({ cwd, language, onOpenFile, onOpenUrl, children }: { cwd: string; language: Language; onOpenFile: (path: string, line?: number) => void; onOpenUrl?: (url: string) => void; children: ReactNode }) {
   const [selected, setSelected] = useState<{ target: MenuTarget; anchor: HTMLElement; x: number; y: number }>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -61,11 +61,15 @@ export function LinkTargets({ cwd, language, onOpenFile, children }: { cwd: stri
   useEffect(() => { close(); }, [cwd]);
   const filePath = selected?.target.kind === 'file' ? selected.target.path : '';
   const html = /\.html?$/i.test(filePath), picture = /\.(png|jpe?g|gif|webp)$/i.test(filePath);
-  const perform = async (action: 'browser' | 'reveal' | 'view' | 'image') => {
+  const perform = async (action: 'browser' | 'workspace' | 'reveal' | 'view' | 'image') => {
     if (!selected || selected.target.kind === 'invalid' || busy) return;
     const target = selected.target; setBusy(true); setError('');
     try {
-      if (target.kind === 'url') { if (native) await request('system.open_url', { url: target.url }); else window.open(target.url, '_blank', 'noopener,noreferrer'); }
+      if (target.kind === 'url') {
+        if (action === 'workspace') onOpenUrl?.(target.url);
+        else if (native) await request('system.open_url', { url: target.url });
+        else window.open(target.url, '_blank', 'noopener,noreferrer');
+      }
       else if (action === 'view') onOpenFile(target.relative ?? target.path, target.line);
       else if (action === 'browser') await request('system.open_html', { path: target.path });
       else if (action === 'image') {
@@ -86,7 +90,10 @@ export function LinkTargets({ cwd, language, onOpenFile, children }: { cwd: stri
     }
   }}>
     <div className="link-target-path">{selected.target.kind === 'url' ? selected.target.url : selected.target.kind === 'file' ? selected.target.path : selected.target.href}</div>
-    {selected.target.kind === 'url' ? <button role="menuitem" disabled={busy} onClick={() => void perform('browser')}><ExternalLink size={14} />{zh ? '在系统浏览器中打开' : 'Open in system browser'}</button> : selected.target.kind === 'file' && <>
+    {selected.target.kind === 'url' ? <>
+      {native && onOpenUrl && <button role="menuitem" disabled={busy} onClick={() => void perform('workspace')}><Globe2 size={14} />{zh ? '在内置浏览器中打开' : 'Open in built-in browser'}</button>}
+      <button role="menuitem" disabled={busy} onClick={() => void perform('browser')}><ExternalLink size={14} />{zh ? '在系统浏览器中打开' : 'Open in system browser'}</button>
+    </> : selected.target.kind === 'file' && <>
       <button role="menuitem" disabled={busy} onClick={() => void perform('reveal')}><FolderOpen size={14} />{zh ? '在文件管理器中显示' : 'Show in file manager'}</button>
       {checking && <p className="link-target-status" role="status">{zh ? '正在检查文件…' : 'Checking file…'}</p>}
       {isFile && html && <button role="menuitem" disabled={busy} onClick={() => void perform('browser')}><ExternalLink size={14} />{zh ? '在外部浏览器中打开' : 'Open in external browser'}</button>}

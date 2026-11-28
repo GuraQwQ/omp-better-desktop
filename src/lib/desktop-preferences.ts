@@ -9,7 +9,7 @@ export const shortcuts = {
 } as const;
 export const optionalFeatures = {
   reviews: { label: '结构化评审与逐项修复', enLabel: 'Structured review and fixes', hint: '把问题、证据与修复进度整理到评审面板。', enHint: 'Track findings, evidence and fixes in the review panel.' },
-  browser: { label: '浏览器工作区入口', enLabel: 'Browser workspace', hint: '保存网址并用设备上的默认浏览器打开。', enHint: 'Save links and open them in the default browser.' },
+  browser: { label: '浏览器工作区入口', enLabel: 'Browser workspace shortcut', hint: '在工作区工具菜单显示内置浏览器入口。', enHint: 'Show the built-in browser in the workspace tools menu.' },
   cards: { label: '浮动桌面任务卡', enLabel: 'Floating task cards', hint: '在独立小窗口跟踪会话，点击返回任务。', enHint: 'Track a conversation in a small window and return to it.' },
   externalSessions: { label: '外部助手会话查看', enLabel: 'External assistant conversations', hint: '按需读取 Codex 和 ZCode 的本机会话。', enHint: 'Read local Codex and ZCode conversations on demand.' },
 } as const;

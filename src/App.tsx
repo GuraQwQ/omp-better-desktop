@@ -60,6 +60,8 @@ import { useWorkspaceLayout } from './lib/use-workspace-layout';
 import type { DesktopTab } from './panels/DesktopTools';
 import { desktopLabel } from './lib/desktop-labels';
 import { LinkTargets } from './components/LinkTargets';
+import { browserActivity } from './lib/browser-activity';
+import type { BrowserTarget } from './panels/desktop/BrowserWorkspace';
 
 const Settings = lazy(() => import('./panels/Settings'));
 const Inspector = lazy(() => import('./panels/Inspector'));
@@ -97,6 +99,9 @@ export default function App() {
   const [sidebar, setSidebar] = useState(true);
   const [inspector, setInspector] = useState<InspectorTab | null>(null);
   const [desktopTab, setDesktopTab] = useState<DesktopTab | null>(null);
+  const [browserTarget, setBrowserTarget] = useState<BrowserTarget & { scope: string }>();
+  const [browserFollow, setBrowserFollow] = useState<{ sessionId: string; tab?: number }>();
+  const browserTurn = useRef<{ key: string; enabled?: boolean; pending?: Promise<boolean> } | undefined>(undefined);
   const [openFile, setOpenFile] = useState<{ path: string; line?: number; nonce: number }>();
   useEffect(() => { setOpenFile(undefined); }, [project?.path, activeId]);
   const [selectionNonce, setSelectionNonce] = useState(0);
@@ -193,6 +198,10 @@ export default function App() {
     return attachmentNames.current.get(image)!;
   };
   const busy = isSessionRunning(session);
+  const browserScope = JSON.stringify([cwd, session?.id]);
+  const browserAnchor = session?.state.desktopRunAnchor as string | null | undefined;
+  const liveBrowser = useMemo(() => session && !session.historyOnly && browserAnchor !== undefined ? browserActivity(session.messages, browserAnchor) : undefined, [session?.messages, session?.historyOnly, browserAnchor]);
+  const browserPreview = browserFollow && session?.id === browserFollow.sessionId ? { id: session.id, tab: browserFollow.tab, busy } : undefined;
   const layoutKey = `${sidebar}:${inspector}:${desktopTab}`;
   const swarmEnabled = bootstrap.preferences.features?.swarm === true;
   useEffect(() => { if (!swarmEnabled && !booting) setInspector(value => value === 'swarm' ? null : value); }, [swarmEnabled, booting]);
@@ -213,7 +222,33 @@ export default function App() {
   useWorkspaceLayout(`workspace:${contextKey || sessionPathKey(cwd)}`, { sidebar, inspector, desktopTab }, value => { setSidebar(value.sidebar !== false); setInspector(['review', 'files', 'agents', 'tasks', 'tree', ...(swarmEnabled ? ['swarm'] : [])].includes(value.inspector) ? value.inspector : null); const allowed = ['search', 'git', 'worktrees', 'editor', 'terminals', 'artifacts', 'notes', 'side-questions', ...(bootstrap.preferences.features?.reviews ? ['structured-review'] : []), ...(bootstrap.preferences.features?.browser ? ['browser'] : [])]; setDesktopTab(allowed.includes(value.desktopTab) ? value.desktopTab : null); }, showError);
   useTaskCardSync(sessions, bootstrap.preferences.features?.cards === true, bootstrap.preferences.language, showError);
   useEffect(() => { if (!native) return; let stop: (() => void) | undefined; let disposed = false; void import('@tauri-apps/api/event').then(({ listen }) => listen<string>('desktop-card-focus', ({ payload }) => { if (lifecycle.current[payload]) { setActiveId(payload); setSettingsOpen(false); setPage(null); } })).then(value => { if (disposed) value(); else stop = value; }); return () => { disposed = true; stop?.(); }; }, []);
-  useEffect(() => { if (desktopTab === 'browser' && !bootstrap.preferences.features?.browser || desktopTab === 'structured-review' && !bootstrap.preferences.features?.reviews) setDesktopTab(null); }, [bootstrap.preferences.features, desktopTab]);
+  useEffect(() => { if (desktopTab === 'structured-review' && !bootstrap.preferences.features?.reviews) setDesktopTab(null); }, [bootstrap.preferences.features, desktopTab]);
+  useEffect(() => { setBrowserTarget(undefined); setBrowserFollow(undefined); browserTurn.current = undefined; }, [session?.id, cwd]);
+  useEffect(() => {
+    if (!liveBrowser || !session) {
+      browserTurn.current = undefined;
+      if (busy) setBrowserFollow(undefined);
+      return;
+    }
+    if (!native || !cwd) return;
+    let current = true;
+    const previous = browserTurn.current;
+    const key = JSON.stringify([session.id, browserAnchor]);
+    const scope = previous?.key === key ? previous : { key };
+    browserTurn.current = scope;
+    const follow = (enabled: boolean) => {
+      if (!current || !enabled) return;
+      setBrowserFollow(value => ({ sessionId: session.id, tab: liveBrowser.tab ?? (value?.sessionId === session.id ? value.tab : undefined) }));
+      if (!scope.enabled && !desktopTab && !inspector && !settingsOpen && !page && !terminalId) setDesktopTab('browser');
+      scope.enabled = true;
+    };
+    if (scope.enabled) follow(true);
+    else {
+      scope.pending ??= request('browse.status', { cwd, sessionId: session.id }).then(status => status.enabled && status.installed).catch(() => false);
+      void scope.pending.then(follow);
+    }
+    return () => { current = false; };
+  }, [busy, liveBrowser?.id, liveBrowser?.tab, browserAnchor, session?.id, cwd, desktopTab, inspector, settingsOpen, page, terminalId]);
   abortRef.current = busy && session && !settingsOpen && !page && !commandsOpen ? () => { void rpc(session.id, 'abort').catch(showError); } : undefined;
   const replaceActiveId = (id: string) => { activeIdRef.current = id; commitActiveId(id); };
   const setActiveId = (id: string) => { selectionRevision.current++; setTargetMessageId(''); replaceActiveId(id); };
@@ -751,7 +786,7 @@ export default function App() {
     loadLater={session.afterCursor ? () => committedTranscriptActions.current.later() : undefined}
     loadingEarlier={historyPageLoading?.id === session.id && historyPageLoading.revision === selectionRevision.current}
   /> : null, [session, pinNonce, bootstrap.preferences, targetMessageId, sideQuestionThreads, cwd, t, busy, sending, messageAction, historyPageLoading, selectionRevision.current]);
-  return <LinkTargets cwd={cwd} language={bootstrap.preferences.language} onOpenFile={(path, line) => { setOpenFile({ path, line, nonce: Date.now() }); openDesktop('editor'); }}><div className={`window-frame${sidebar ? '' : ' sidebar-hidden'}`}>
+  return <LinkTargets cwd={cwd} language={bootstrap.preferences.language} onOpenFile={(path, line) => { setOpenFile({ path, line, nonce: Date.now() }); openDesktop('editor'); }} onOpenUrl={url => { setBrowserTarget({ url, scope: browserScope }); openDesktop('browser'); }}><div className={`window-frame${sidebar ? '' : ' sidebar-hidden'}`}>
     <WindowChrome language={bootstrap.preferences.language} sidebar={sidebar} sidebarLabel={sidebar ? t.collapse : t.expand} sidebarDisabled={!!terminalId} toggleSidebar={() => setSidebar(value => !value)} />
     <div className="app-shell">
     {sidebar && <aside id="workspace-sidebar" className="sidebar" inert={!!terminalId}>
@@ -810,7 +845,7 @@ export default function App() {
           </div>
         </WindowSlot>
         {error && <div className="error-banner" role="alert"><CircleHelp size={16} /><span>{localizeError(error, bootstrap.preferences.language)}</span><button className="icon-button" title={t.dismiss} onClick={() => setError('')}><X size={15} /></button></div>}
-        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onReselectSideQuestion={id => { reselectSideQuestion.current = id ? { key: sideQuestionsKey, id } : undefined; }} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={openDesktop} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={desktopTab === 'side-questions' ? ensureSideQuestionSession : openSession} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector onTab={openInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
+        {terminalId ? <Suspense fallback={<PageSkeleton label={t.loading} />}><TerminalPanel id={terminalId} initialCommand={terminalInput} t={t} onError={showError} close={closeTerminal} /></Suspense> : <ConversationLayout layoutKey={layoutKey} identity={session ? sessionKey(session) : draftKey}><GenerationRateProvider session={session} language={bootstrap.preferences.language} cache={rateCache.current}><SessionTodos session={session} language={bootstrap.preferences.language} /><SplitWorkspace key={contextKey || cwd} restoreKey={contextKey || cwd} language={bootstrap.preferences.language} closePreview={closePreview} preview={desktopTab ? <Suspense fallback={<PageSkeleton label={t.loading} />}><DesktopTools onSessionAction={sessionAction} tab={desktopTab} openFile={openFile} browserTarget={browserTarget?.scope === browserScope ? browserTarget : undefined} browserPreview={browserPreview} cwd={cwd} language={bootstrap.preferences.language} preferences={bootstrap.preferences} session={session} selection={selectedText} selectionNonce={selectionNonce} sideQuestionSource={sideQuestionSource} sideQuestionThreadId={sideQuestionThreadId} onReselectSideQuestion={id => { reselectSideQuestion.current = id ? { key: sideQuestionsKey, id } : undefined; }} onSideQuestionThreadsChange={threads => setSideQuestionMetadata({ key: sideQuestionsKey, threads })} onExportSideQuestions={exportSideQuestions} onTab={openDesktop} onClose={closePreview} onPrompt={prepareCommand} onEnsureSession={desktopTab === 'side-questions' ? ensureSideQuestionSession : openSession} onCancelSideQuestion={cancelSideQuestion} onReference={reference} onArchiveChange={() => { for (const value of bootstrap.projects) void refreshHistory(value.path); }} onOpen={(summary, messageId) => { const project = bootstrap.projects.find(value => sessionPathKey(value.path) === sessionPathKey(summary.cwd)); if (project) setProject(project); void loadHistory(summary, messageId); }} onProject={path => void request('project.add', { path }).then(projects => { setBootstrap(current => ({ ...current, projects })); const project = projects.find(value => sessionPathKey(value.path) === sessionPathKey(path)); if (project) selectProject(project); }).catch(showError)} /></Suspense> : inspector && <Suspense fallback={<aside className="inspector"><PageSkeleton label={t.loading} /></aside>}><Inspector onTab={openInspector} showDebugMessages={bootstrap.preferences.features?.debugMessages === true} swarmEnabled={bootstrap.preferences.features?.swarm === true} onSessionUpdate={updateAgentSession} {...agentFocus} language={bootstrap.preferences.language} onSessionChanged={() => session ? lifecycle.refresh(session.id, true, t.newTitle) : Promise.resolve()} tab={inspector} session={session} cwd={cwd} t={t} onError={showError} close={() => setInspector(null)} send={prepareCommand} /></Suspense>}><div className="conversation-column">
           {transcript ?? <div className="welcome">
             <div className="welcome-content">
               <svg className="welcome-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">

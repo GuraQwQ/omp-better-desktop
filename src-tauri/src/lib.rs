@@ -3,6 +3,7 @@ mod attachments;
 mod bootstrap;
 mod browse;
 mod browser_login;
+mod browser_workspace;
 mod community;
 mod desktop_extras;
 mod desktop_tools;
@@ -417,7 +418,8 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
         {
             desktop_tools::execute(root, &request)
         }
-        operation if operation.starts_with("browser.") || operation.starts_with("card.") => {
+        "browser.view" | "browser.frame" => browser_workspace::execute(&app, root, &request),
+        operation if operation.starts_with("card.") => {
             desktop_extras::execute(app.clone(), root, &request)
         }
         "session.delete" => {
@@ -537,7 +539,14 @@ fn execute(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn desktop_command(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
+async fn desktop_command(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    request: Value,
+) -> Result<Value, String> {
+    if webview.label() == browser_workspace::LABEL {
+        return Err("网页不能调用桌面命令。".into());
+    }
     tauri::async_runtime::spawn_blocking(move || execute(app, request))
         .await
         .map_err(|e| e.to_string())?
@@ -559,12 +568,18 @@ pub fn run() {
     context.config_mut().app.windows[0].create = false;
     let app = tauri::Builder::default()
         .register_uri_scheme_protocol("artifact", |context, request| {
+            if context.webview_label() == browser_workspace::LABEL {
+                return browser_workspace::forbidden_resource();
+            }
             desktop_extras::artifact_response(
                 &context.app_handle().state::<Desktop>().root,
                 request,
             )
         })
-        .register_uri_scheme_protocol("genui", |_context, request| {
+        .register_uri_scheme_protocol("genui", |context, request| {
+            if context.webview_label() == browser_workspace::LABEL {
+                return browser_workspace::forbidden_resource();
+            }
             genui::document_response(request)
         })
         .plugin(tauri_plugin_dialog::init())

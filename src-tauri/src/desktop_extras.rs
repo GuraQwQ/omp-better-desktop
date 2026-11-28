@@ -122,16 +122,8 @@ pub fn artifact_response(
 pub fn execute(app: tauri::AppHandle, root: &Path, request: &Value) -> Result<Value, String> {
     let operation = text(request, "type")?;
     let preferences = config(root)?;
-    let feature = if operation.starts_with("browser.") {
-        "browser"
-    } else {
-        "cards"
-    };
-    if preferences["preferences"]["features"][feature] != true {
+    if preferences["preferences"]["features"]["cards"] != true {
         return Err("请先在设置中开启此功能。".into());
-    }
-    if operation == "browser.open" {
-        return open_url(text(request, "url")?);
     }
     if operation == "card.list" {
         let snapshots = card_snapshots().lock().unwrap().clone();

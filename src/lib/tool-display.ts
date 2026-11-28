@@ -30,6 +30,38 @@ export function toolDetails(message: Message): Json {
 
 export const isMcpToolName = (name?: string) => !!name?.startsWith('mcp__');
 
+export function mcpIdentity(name: string | undefined, details: Json = {}) {
+  if (typeof details.serverName === 'string' && typeof details.mcpToolName === 'string') return { server: details.serverName, tool: details.mcpToolName };
+  if (!isMcpToolName(name)) return;
+  const id = name!.slice(5);
+  const split = id.includes('__') ? id.indexOf('__') : id.startsWith('omp_browse_') ? 'omp_browse'.length : id.indexOf('_');
+  if (split < 1) return { server: id, tool: '' };
+  const server = id.slice(0, split);
+  return { server: server === 'omp_browse' ? 'omp browse' : server, tool: id.slice(split).replace(/^_+/, '') };
+}
+
+export function mountedMcpCalls(message: Message): { name: { server: string; tool: string }; mode: string; args?: Json; details?: Json; exitCode?: number }[] {
+  const commands = toolDetails(message).toolCommands;
+  if (message.toolName !== 'bash' || !Array.isArray(commands)) return [];
+  return commands.flatMap(command => {
+    const name = mcpIdentity(command?.tool, command?.inner ?? {});
+    return name ? [{ name, mode: command.mode, args: command.args, details: command.inner, exitCode: command.exitCode }] : [];
+  });
+}
+
+export function mcpTitle(name: { server: string; tool: string }) {
+  return [name.server, name.tool.replace(/_/g, ' ')].filter(Boolean).join(' ');
+}
+
+export function toolMcpTitle(message: Message) {
+  const direct = mcpIdentity(message.toolName, toolDetails(message));
+  if (direct) return mcpTitle(direct);
+  const mounted = mountedMcpCalls(message);
+  if (mounted.length === 1) return mcpTitle(mounted[0].name);
+  if (mounted.length && mounted.every(call => call.name.server === mounted[0].name.server)) return mounted[0].name.server;
+  return mounted.length ? 'MCP' : undefined;
+}
+
 export function toolDraft(message: Message, block: ContentBlock): Message | undefined {
   if (!block.id || !block.name || !(isMcpToolName(block.name) || ['write', 'edit', 'ast_edit', 'eval'].includes(block.name))) return;
   return {

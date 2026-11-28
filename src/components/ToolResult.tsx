@@ -3,7 +3,7 @@ import { Check, ChevronRight, CircleHelp, Clock3, FileCode, FileDiff, FileText, 
 import { messageText } from '../lib/session-state';
 import { taskAgents, agentStatus, focusAgent, terminalAgent } from '../lib/agents-state';
 import { toolFailed } from '../lib/transcript-items';
-import { isMcpToolName, readStreamedToolArguments, toolDetails } from '../lib/tool-display';
+import { isMcpToolName, mcpIdentity, mcpTitle, mountedMcpCalls, readStreamedToolArguments, toolDetails, toolMcpTitle } from '../lib/tool-display';
 import { thinkflowReceipt, thinkflowStatusText } from '../lib/thinkflow-display';
 import { ToolGenerationRate } from './GenerationRate';
 import FileName from './FileName';
@@ -37,7 +37,6 @@ export const toolLabel = (name: string | undefined, t: Copy): string => {
 
 const toolArgs = (message: Message) => message.argumentsText ? { ...record(message.args), ...readStreamedToolArguments(message.argumentsText) } : record(message.args);
 const toolPath = (details: Json, args: Json) => text(details.resolvedPath) || text(details.finalUrl) || text(details.url) || text(details.path) || text(args.path) || text(args.file_path);
-const isMcp = (message: Message, details: Json) => isMcpToolName(message.toolName) || typeof details.serverName === 'string' && typeof details.mcpToolName === 'string';
 const isEdit = (name?: string) => name === 'edit' || name === 'ast_edit';
 
 function Output({ value, t, diff = false, numberAt }: { value: string; t: Copy; diff?: boolean; numberAt?: (index: number) => number | null | undefined }) {
@@ -108,6 +107,8 @@ function ToolBody({ message, t, active }: { message: Message; t: Copy; active: b
   const args = toolArgs(message);
   const details = toolDetails(message);
   const kind = message.toolName;
+  const mounted = mountedMcpCalls(message);
+  const mcp = mcpIdentity(kind, details);
   const output = messageText(message);
   const path = toolPath(details, args);
   const command = text(args.command);
@@ -127,10 +128,12 @@ function ToolBody({ message, t, active }: { message: Message; t: Copy; active: b
   const placeholder = message.toolDraft ? message.toolDraftStopped ? t.stopped : t.toolGenerating : message.running ? active ? t.loading : t.stopped : t.emptyOutput;
   return <div className="tool-result-body" data-reference-message-id={message.id} data-reference-kind={message.toolDraft ? 'tool-call' : 'tool-result'} data-reference-call-id={message.toolDraft ? message.toolCallId : undefined}>
       {kind === 'task' && <TaskAgents message={message} t={t} />}
-      {kind === 'bash' && <div className="tool-command-row">{command && <code className="tool-command">$ {command.length > 12_000 ? `${command.slice(0, 12_000)}…` : command}</code>}{exitCode !== null && <span className={`tool-exit ${exitCode !== 0 ? 'is-error' : ''}`}>{t.toolExitCode}: {exitCode}</span>}</div>}
+      {mounted.length > 0 && <ul className="tool-mcp-calls">{mounted.map((call, index) => <li key={index}><Plug size={13} aria-hidden="true" /><span>{mcpTitle(call.name)}</span>{call.mode === 'help' && <small>{t.agents === '代理' ? '工具说明' : 'Tool help'}</small>}{call.exitCode === 0 ? <Check size={12} aria-label={t.done} /> : call.exitCode !== undefined && <X size={12} aria-label={t.statusLabels.error} />}</li>)}</ul>}
+      {kind === 'bash' && (command || exitCode !== null) && <div className="tool-command-row">{command && <code className="tool-command" tabIndex={0}>$ {command.length > 12_000 ? `${command.slice(0, 12_000)}…` : command}</code>}{exitCode !== null && <span className={`tool-exit ${exitCode !== 0 ? 'is-error' : ''}`}>{t.toolExitCode}: {exitCode}</span>}</div>}
+      {mcp && Object.keys(args).length > 0 && <details className="tool-mcp-input" open={message.toolDraft || undefined}><summary>{t.agents === '代理' ? '调用参数' : 'Arguments'}</summary><Output value={JSON.stringify(args, null, 2)} t={t} /></details>}
       {(kind === 'read' || kind === 'write' || editDraft) && path && <div className="tool-file-heading"><code><TargetLink href={path}><FileName value={path} /></TargetLink></code>{submitted !== undefined && <span className="tool-submitted-label">{t.toolSubmittedContent}</span>}</div>}
       {hasDiff ? <>{failed && output && <Output value={output} t={t} />}{diffs.map((file, index) => <section className="tool-file-change" key={index}><div className="tool-file-heading"><code><TargetLink href={text(file.path) || path}><FileName value={text(file.path) || path} /></TargetLink></code>{typeof file.firstChangedLine === 'number' && <span>:{file.firstChangedLine}</span>}</div>{file.isError && (file.displayErrorText || file.errorText) && <Output value={text(file.displayErrorText) || text(file.errorText)} t={t} />}<Output value={text(file.diff)} t={t} diff /></section>)}</>
-        : isMcp(message, details) ? <McpBody details={details} output={output} t={t} generating={!!message.toolDraft} />
+        : mcp ? <McpBody details={details} output={output} t={t} generating={!!message.toolDraft} />
         : kind === 'eval' ? <EvalBody args={args} details={details} output={output} t={t} generating={!!message.toolDraft} failed={failed} />
         : submitted !== undefined || editDraft ? <><Output value={submitted ?? editDraft} t={t} diff={!!editDraft} numberAt={submitted !== undefined ? index => index + 1 : undefined} />{(!message.toolDraft || message.toolDraftStopped) && <p className="tool-write-status">{output || placeholder}</p>}</>
         : <Output value={(kind === 'read' ? readText : output) || placeholder} t={t} numberAt={kind === 'read' && readText ? numberAt : undefined} />}
@@ -146,9 +149,10 @@ export default function ToolResult({ message, t, active = true, expanded, onExpa
   const details = toolDetails(message);
   const kind = message.toolName;
   const path = toolPath(details, args);
-  const mcp = isMcp(message, details);
+  const mcp = toolMcpTitle(message);
+  const mountedCount = mcp && kind === 'bash' ? mountedMcpCalls(message).length : 0;
   const firstText = typeof message.content === 'string' ? message.content : message.content?.find(block => block?.type === 'text')?.text ?? '';
-  const summary = (mcp ? [details.serverName, details.mcpToolName].filter(Boolean).join(' / ') || kind : kind === 'eval' ? text(args.title) || text(args.code).split('\n', 1)[0] : kind === 'bash' ? text(args.command) : path) || firstText.split('\n', 1)[0] || '';
+  const summary = (kind === 'eval' ? text(args.title) || text(args.code).split('\n', 1)[0] : kind === 'bash' ? text(args.command) : path) || firstText.split('\n', 1)[0] || '';
   const fileSummary = !!path && ['read', 'write', 'edit', 'ast_edit'].includes(kind ?? '');
   const receipt = thinkflowReceipt(details.thinkflow);
   const failed = receipt ? receipt.status === 'error' : toolFailed(message);
@@ -158,10 +162,10 @@ export default function ToolResult({ message, t, active = true, expanded, onExpa
   const running = executing && active && !failed && !message.toolDraftStopped;
   const stopped = receipt?.status === 'cancelled' || details.async?.state === 'cancelled' || !!message.toolDraftStopped || executing && !active;
   const status = receipt ? stopped && ['queued', 'running'].includes(receipt.status) ? t.stopped : thinkflowStatusText(receipt.status, t.agents === '代理') : failed ? t.statusLabels.error : running ? message.toolDraft ? t.toolGenerating : t.running : stopped ? t.stopped : t.done;
-  const label = mcp ? 'MCP' : receipt?.tool === 'protocol' ? t.agents === '代理' ? '协议提示' : 'Protocol notice' : toolLabel(kind, t);
+  const label = mcp ?? (receipt?.tool === 'protocol' ? t.agents === '代理' ? '协议提示' : 'Protocol notice' : toolLabel(kind, t));
   const Icon = mcp ? Plug : kind === 'eval' ? FileCode : kind === 'read' || kind === 'write' ? FileText : isEdit(kind) ? FileDiff : TerminalSquare;
-  return <details data-message-id={message.id} className={`tool-result tool-structured ${failed ? 'is-error' : ''}`} open={open} onToggle={event => { if (event.target !== event.currentTarget) return; const next = event.currentTarget.open; setOwnOpen(next); onExpandedChange?.(next); }}>
-    <summary><ChevronRight size={12} aria-hidden="true" /><Icon size={14} aria-hidden="true" /><strong>{label}</strong>{fileSummary ? <TargetLink href={path}><FileName className="tool-summary" value={path} /></TargetLink> : <span className="tool-summary" title={summary.slice(0, 240)}>{summary.slice(0, 140)}</span>}{unknown && <span>{status}</span>}{running && !pending && <ToolGenerationRate callId={message.toolCallId} />}<SideQuestionMarkers threads={sideQuestionThreads} onOpen={onSideQuestionThread} />{onReference && <ToolReferenceMenu t={t} onReference={onReference} canReferenceCall={canReferenceCall} canReferenceResult={!message.toolDraft} />}<span className="tool-result-status" role="img" aria-label={status} title={status}>{failed ? <X size={13} /> : unknown ? <CircleHelp size={13} /> : skipped ? <Minus size={13} /> : stopped ? <Square size={12} /> : pending ? <Clock3 size={13} /> : running ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</span></summary>
+  return <details data-message-id={message.id} className={`tool-result tool-structured${mcp ? ' tool-mcp' : ''}${failed ? ' is-error' : ''}`} open={open} onToggle={event => { if (event.target !== event.currentTarget) return; const next = event.currentTarget.open; setOwnOpen(next); onExpandedChange?.(next); }}>
+    <summary><ChevronRight size={12} aria-hidden="true" /><Icon size={14} aria-hidden="true" /><strong className={mcp ? 'tool-summary' : undefined} title={mcp}>{label}</strong>{mountedCount > 1 && <span className="mcp-count">{t.agents === '代理' ? `${mountedCount} 次调用` : `${mountedCount} calls`}</span>}{!mcp && (fileSummary ? <TargetLink href={path}><FileName className="tool-summary" value={path} /></TargetLink> : <span className="tool-summary" title={summary.slice(0, 240)}>{summary.slice(0, 140)}</span>)}{unknown && <span>{status}</span>}{running && !pending && <ToolGenerationRate callId={message.toolCallId} />}<SideQuestionMarkers threads={sideQuestionThreads} onOpen={onSideQuestionThread} />{onReference && <ToolReferenceMenu t={t} onReference={onReference} canReferenceCall={canReferenceCall} canReferenceResult={!message.toolDraft} />}<span className="tool-result-status" role="img" aria-label={status} title={status}>{failed ? <X size={13} /> : unknown ? <CircleHelp size={13} /> : skipped ? <Minus size={13} /> : stopped ? <Square size={12} /> : pending ? <Clock3 size={13} /> : running ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</span></summary>
     <Collapse open={open}><ToolBody message={message} t={t} active={active} /></Collapse>
   </details>;
 }

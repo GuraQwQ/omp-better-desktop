@@ -29,7 +29,17 @@
 .tool-structured.is-error .tool-result-status, .tool-exit.is-error { color: var(--danger); }
 .tool-structured:has(.spin) .tool-result-status { color: var(--muted); }
 .tool-command-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--line-soft); }
-.tool-command { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 120px; overflow: auto; }
+.tool-command { flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius-item); background: var(--code-surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 120px; overflow: auto; }
+.tool-command-row + .tool-preview { border-top: 1px solid var(--line-soft); }
+.tool-result.tool-mcp > summary > strong { flex-shrink: 1; }
+.tool-steps.mcp-steps { border-block: 0; }
+.tool-steps.mcp-steps > summary > .tool-step-counts { flex-shrink: 1; }
+.mcp-steps .tool-steps-body { margin-left: 7px; padding-left: 8px; border-left: 1px solid var(--line-soft); }
+.mcp-count { flex: 0 0 auto; color: var(--muted); }
+.tool-mcp-calls { display: grid; gap: 6px; margin: 0; padding: 9px 12px; list-style: none; font-size: var(--text-small); }
+.tool-mcp-calls li { display: flex; align-items: center; gap: 7px; overflow-wrap: anywhere; }
+.tool-mcp-calls small { color: var(--secondary); }
+.tool-mcp-input > summary { padding: 8px 12px; color: var(--secondary); font-size: var(--text-small); }
 .tool-exit { flex-shrink: 0; color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tool-file-heading { display: flex; align-items: baseline; gap: 4px; padding: 9px 12px; min-width: 0; border-top: 1px solid var(--line-soft); font-size: 12px; }
 .tool-file-heading > code { min-width: 0; }

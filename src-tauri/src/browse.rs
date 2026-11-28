@@ -7,31 +7,76 @@ use std::{
 };
 
 const SUPPORTED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+const NAME: &str = "omp browse";
+const PORT: &str = "19995";
 
 fn executable(root: &Path) -> PathBuf {
     platform::external_path(&root.join("community/browse/browse.exe"))
 }
 
+pub(crate) fn command(root: &Path) -> Command {
+    let mut command = Command::new(executable(root));
+    command
+        .env("OPENCODE_BROWSER_HOME", home(root))
+        .env("OPENCODE_BROWSER_AUTO_UPDATE", "off")
+        .env("OPENCODE_BROWSER_PORT", PORT)
+        .stdin(Stdio::null());
+    platform::hidden(&mut command);
+    command
+}
+
+fn home(root: &Path) -> PathBuf {
+    platform::external_path(&root.join("community/browse/state"))
+}
+
+fn extension_connection(root: &Path) -> Result<Value, String> {
+    let output = command(root)
+        .args(["status", "--json"])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(
+            "无法读取浏览器扩展连接状态。 / Could not read the browser extension status.".into(),
+        );
+    }
+    let status: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "connected": status["connected"] == true,
+        "pairingState": status["pairingState"],
+    }))
+}
+
 pub fn status(root: &Path, profile: &launch::ResolvedLaunch) -> Result<Value, String> {
     let executable = executable(root);
     let config = load(&profile.agent_dir.join("mcp.json"), json!({}))?;
-    let registered = &config["mcpServers"]["browse"];
-    let home = platform::external_path(&root.join("community/browse/state"));
+    let registered = &config["mcpServers"][NAME];
     let env = &registered["env"];
-    let managed = registered["command"].as_str().map(Path::new) == Some(executable.as_path())
+    let managed = registered["type"] == "stdio"
+        && registered["command"].as_str().map(Path::new) == Some(executable.as_path())
         && registered["args"] == json!(["mcp"])
-        && env["OPENCODE_BROWSER_HOME"].as_str().map(Path::new) == Some(home.as_path())
-        && env["OPENCODE_BROWSER_PORT"] == "19995"
+        && env["OPENCODE_BROWSER_HOME"].as_str().map(Path::new) == Some(home(root).as_path())
+        && env["OPENCODE_BROWSER_PORT"] == PORT
         && env["OPENCODE_BROWSER_AUTO_UPDATE"] == "off";
-    let disabled = config["disabledServers"]
-        .as_array()
-        .is_some_and(|names| names.iter().any(|name| name == "browse"));
+    let listed = |field: &str| {
+        config[field]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == NAME))
+    };
+    let enabled = managed
+        && !listed("disabledServers")
+        && (registered["enabled"] != false || listed("enabledServers"));
+    let installed = executable.is_file();
+    let extension = root.join("community/browse/extension");
     Ok(json!({
         "supported": SUPPORTED,
-        "installed": executable.is_file(),
-        "enabled": managed && registered["enabled"] != false && !disabled,
+        "installed": installed,
+        "enabled": enabled,
         "conflict": !registered.is_null() && !managed,
         "command": managed.then_some(executable),
+        "port": PORT,
+        "extensionPath": extension.join("manifest.json").is_file().then(|| platform::external_path(&extension)),
+        "browser": (enabled && installed).then(|| extension_connection(root).unwrap_or_else(|error| json!({"connected": false, "pairingState": null, "error": error}))),
     }))
 }
 
@@ -50,21 +95,12 @@ pub fn pair(root: &Path, cwd: &Path, profile: &launch::ResolvedLaunch) -> Result
             .create_new(true)
             .open(&capture)?;
         let stderr = stdout.try_clone()?;
-        platform::hidden(
-            Command::new(executable(root))
-                .args(["pair", "--wait-seconds", "0"])
-                .current_dir(platform::external_path(cwd))
-                .env(
-                    "OPENCODE_BROWSER_HOME",
-                    platform::external_path(&root.join("community/browse/state")),
-                )
-                .env("OPENCODE_BROWSER_AUTO_UPDATE", "off")
-                .env("OPENCODE_BROWSER_PORT", "19995")
-                .stdin(Stdio::null())
-                .stdout(stdout)
-                .stderr(stderr),
-        )
-        .status()?;
+        command(root)
+            .args(["pair", "--wait-seconds", "0"])
+            .current_dir(platform::external_path(cwd))
+            .stdout(stdout)
+            .stderr(stderr)
+            .status()?;
         fs::read_to_string(&capture)
     })();
     let _ = fs::remove_file(&capture);

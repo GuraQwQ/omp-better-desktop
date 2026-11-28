@@ -171,8 +171,42 @@ const browseRelease = {
   sha256: "dd07e1062804a0a2e3a4be9fed81839de3ec304fce059f587fc10e8ae06d79bc",
   executableHash: "6a7a837f8ebd0d516ffc22aeb3a566048b37da8ca167b415d72f6892eb7fdb13",
   url: "https://anoma.ly/release/browse/files/dd07e1062804a0a2e3a4be9fed81839de3ec304fce059f587fc10e8ae06d79bc/opencode-browse-windows-x64-baseline-0.1.5.tgz",
+  extensionHash: "5527b8e2865068ebd4060c6274ce7633bc06e1d2080fd19974a1cf9c7a7fe18d",
 };
 const sha256 = bytes => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+// 上游 public/manifest.json 的公开标识，非打包版使用中继认可的固定扩展 ID。
+const browseExtensionKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjWdgsBDUPCHO2u5bq3/Us1sLm+kiehLZBL0HIu3stwivGW+bgCDsD8KAEMFJcY04u3iudffTeEGdEe8pQfL7BSNRvyslszmvJrsoP7bVUKXrnRTw3CUsRjnwbqMoMElwegiCFUXPnqQ9ZeA2NGEhmWMyDXqqZxOo0z2q66GTgz9McbXOBK2QXYBPjUWxud814wSrE1lIQ2G58nQVeZenI3/PXZ4f1SACn6SdkiCR44NZwz89I1ISxftongLDED/1dlnivqJBzAtN1s2i+jWplLtOmLJJkh1LQ2jP3gWvYY1zT2RHJIw874SSrrhFt4Hguvo/L0Ge7ixvGp5tDAP2wwIDAQAB";
+async function installBrowseExtension(directory) {
+  const target = path.join(directory, "extension");
+  const manifestPath = path.join(target, "manifest.json");
+  const manifest = await readJson(manifestPath).catch(error => { if (!(error instanceof SyntaxError)) throw error; });
+  if (manifest?.version === browseRelease.version && manifest.key === browseExtensionKey && await exists(path.join(target, "background.js"))) return;
+  const url = `https://github.com/anomalyco/browse/releases/download/v${browseRelease.version}/browse-extension-${browseRelease.version}.zip`;
+  const archive = await (await download(url)).arrayBuffer();
+  if (sha256(archive) !== browseRelease.extensionHash) throw Error("Browse 扩展与官方发行清单的 SHA-256 不符，请重试。");
+  const temporary = await fs.mkdtemp(path.join(directory, ".extension-"));
+  try {
+    const zip = path.join(temporary, "browse.zip");
+    const extracted = path.join(temporary, "files");
+    await fs.writeFile(zip, new Uint8Array(archive));
+    await fs.mkdir(extracted);
+    const tar = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+    const unpack = Bun.spawnSync([tar, "-xf", zip, "-C", extracted], { windowsHide: true });
+    if (unpack.exitCode !== 0) throw Error("无法解压 Browse 浏览器扩展，请重试。");
+    const files = await fs.readdir(extracted, { recursive: true, withFileTypes: true });
+    const metadata = await readJson(path.join(extracted, "manifest.json"));
+    if (metadata?.version !== browseRelease.version) throw Error("Browse 浏览器扩展版本不符。");
+    for (const file of files) {
+      if (!file.isFile() || file.name === "manifest.json") continue;
+      const source = path.join(file.parentPath, file.name);
+      await atomicWrite(inside(target, path.relative(extracted, source)), await fs.readFile(source));
+    }
+    await atomicWrite(path.join(target, "LICENSE"), await fs.readFile(path.join(directory, "LICENSE")));
+    await atomicWrite(manifestPath, JSON.stringify({ ...metadata, key: browseExtensionKey }, null, 2));
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+}
 async function installBrowse(root) {
   if (process.platform !== "win32" || process.arch !== "x64") throw Error("Browse 当前支持 Windows x64。");
   const directory = path.join(root, "community/browse");
@@ -190,7 +224,10 @@ async function installBrowse(root) {
     await atomicWrite(license, await copy.bytes());
     await atomicWrite(command, bytes);
   }
-  return { name: "browse", version: browseRelease.version, installed: true, config: {
+  let extensionError;
+  try { await installBrowseExtension(directory); }
+  catch (error) { extensionError = error instanceof Error ? error.message : String(error); }
+  return { name: "omp browse", version: browseRelease.version, installed: true, extensionError, config: {
     type: "stdio", command, args: ["mcp"], env: {
       OPENCODE_BROWSER_HOME: path.join(directory, "state"),
       OPENCODE_BROWSER_AUTO_UPDATE: "off",

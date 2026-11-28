@@ -60,10 +60,6 @@ SOFTWARE.
 
 Tauri、React、xterm、Lucide、TanStack Virtual、react-markdown、Rust crates 及其他依赖按各自包内许可证使用。精确安装输入保存在 `bun.lock` 和 `src-tauri/Cargo.lock`；分发时保留依赖自带的许可文件。上述项目的名称与商标仍属于各自权利人。
 
-## OpenCode Browse
-
-按需从官方发行服务安装 Windows x64 Rust MCP 程序。源码与许可见 [anomalyco/browse](https://github.com/anomalyco/browse/blob/v0.1.5/LICENSE)，版本与 SHA-256 见 `scripts/community-install.mjs`。安装程序保留上游 MIT 许可证。
-
 ## 配置来源图标
 
 发布包中的 Gemini、Antigravity、Claude、Codex、Trae、ZCode 和 CC Switch 图标用于标识配置来源，名称与图标归各自权利人所有。图标由构建步骤从官方站点或官方仓库获取，不纳入本仓库版本控制；具体来源、摘要与归属随包保存于 `agent-icons/manifest.json`。Codex 使用 OpenAI 官方标识。
