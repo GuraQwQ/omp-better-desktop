@@ -2,6 +2,7 @@ import type { Bootstrap, CatalogEntry, Json, Message, Preferences, Project, Runt
 import type { ComposerAttachment } from './attachments';
 import type { GenUIKind } from './genui';
 import type { SavedGenUI } from './genui-state';
+import type { GenUIReviewResult } from './genui-review';
 import type { ModelCatalogResult } from './model-catalog';
 import type { SessionStats } from '../generated/rpc-wire';
 
@@ -134,6 +135,8 @@ export interface DesktopCommands {
   'system.open_url': Command<{ url: string }, { url: string }>;
   'system.path_info': Command<FilePath, { isFile: boolean; isDirectory: boolean }>;
   'system.reveal_path': Command<FilePath, { isFile: boolean; isDirectory: boolean }>;
+  'genui.review.get': Command<Id, GenUIReviewResult | null>;
+  'genui.review.save': Command<Id & GenUIReviewResult, GenUIReviewResult>;
   'genui.get': Command<Id, SavedGenUI | null>;
   'genui.save': Command<Id & { source: string; kind: GenUIKind; state: Record<string, unknown>; baseRevision: string | null; configurationKey: string }, SavedGenUI | null>;
   'genui.clear': Command<Empty, { cleared: number }>;

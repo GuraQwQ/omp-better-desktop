@@ -58,11 +58,14 @@ export const GENUI_FEATURES = {
   scripts: { label: 'HTML 脚本', enabled: true, hint: '源码接收完成后运行文档脚本。', labelEn: 'HTML scripts', hintEn: 'Run document scripts after the source is complete.' },
   hostCalls: { label: '宿主能力调用', enabled: true, hint: '允许使用下方选中的项目读取能力。', labelEn: 'Host capabilities', hintEn: 'Allow the selected project reading capabilities below.' },
   diagnostics: { label: '详细诊断', enabled: false, hint: '显示结构化的组件和能力错误。', labelEn: 'Detailed diagnostics', hintEn: 'Show structured component and capability errors.' },
-  repair: { label: '模型修复', enabled: false, hint: '可将错误和对应源码交给当前会话修复。', labelEn: 'Model repair', hintEn: 'Send errors and source to the current conversation for repair.' },
-  autoRepair: { label: '自动修复', enabled: false, hint: '同一生成目标最多自动尝试两次，可随时取消。', labelEn: 'Automatic repair', hintEn: 'Try automatically up to twice per interface; cancel at any time.' },
+  repair: { label: '模型修复', enabled: false, hint: '让当前模型复查已生成的界面并按需修复。', labelEn: 'Model repair', hintEn: 'Ask the current model to review the generated interface and fix problems as needed.' },
+  autoRepair: { label: '自动修复', enabled: false, hint: '新界面出现渲染问题时，请模型修复一次。', labelEn: 'Automatic repair', hintEn: 'Ask the model to fix rendering problems once per new interface.' },
+  autoReview: { label: '自动复查', enabled: false, hint: '新界面完成后自动复查一次，发现问题时应用修复。', labelEn: 'Automatic review', hintEn: 'Review each new interface once after generation and apply any fix.' },
   verify: { label: '渲染复验', enabled: false, hint: '检查界面的空白、溢出与表单有效性。', labelEn: 'Verify rendering', hintEn: 'Check empty content, overflow, and form validity.' },
   persistence: { label: '持久化状态', enabled: false, hint: '保存源码与输入状态，重开后恢复。', labelEn: 'Persist interface state', hintEn: 'Save source and input state and restore them when reopened.' },
   showSource: { label: '显示源码查看按钮', labelEn: 'Show source viewer button', enabled: false, hint: '在界面下方留白显示小图标，原位展开源码。', hintEn: 'Show a small icon below the interface to expand its source.' },
+  showFrame: { label: '显示类型外框', labelEn: 'Show interface frame', enabled: true, hint: '在界面外显示类型名和边框。', hintEn: 'Show the interface type and surrounding frame.' },
+  visualEnhancements: { label: '渐变和交互动效', labelEn: 'Gradients and interaction motion', enabled: false, hint: '预填渐变、展开过渡和按钮反馈，HTML 可覆盖样式。', hintEn: 'Provide gradients, reveal transitions, and button feedback. HTML can override the styles.' },
 } as const;
 export type GenUIFeature = keyof typeof GENUI_FEATURES;
 export const GENUI_CAPABILITIES = [
@@ -93,7 +96,7 @@ export function normalizeGenUIConfiguration(value?: unknown): GenUIConfiguration
 export const genUIConfigurationKey = (configuration: unknown) => JSON.stringify(normalizeGenUIConfiguration(configuration));
 export function genUIRuntimeConfigurationKey(configuration: unknown): string {
   const config = normalizeGenUIConfiguration(configuration);
-  const { showSource, ...features } = config.features;
+  const { showSource, showFrame, visualEnhancements, ...features } = config.features;
   return JSON.stringify({ enabled: config.enabled, components: config.components, features, capabilities: config.capabilities });
 }
 export function exposedGenUIFields(component: GenUIComponent, config: GenUIConfiguration): GenUIField[] {
@@ -110,7 +113,7 @@ export function buildGenUIInstructions(value: unknown): string {
   if (components.some(component => component.name === 'SwitchGroup')) lines.push('SwitchGroup的value为已开启选项的字符串数组，各选项可独立切换。');
   if (components.some(component => component.name === 'Slider')) lines.push('Slider的value可为单个数值或[起点,终点]；step设置步长，默认为1；最大值始终可选，最后一段可以小于step，范围端点不能交叉。');
   if (config.features.state) lines.push('本地状态用 $变量声明并传入 reactive 参数；例如 $name = ""，input = Input("name", "姓名", $name)。');
-  if (config.features.actions) lines.push('按钮动作可用 @ToAssistant("用户意图")；在当前用户点击后，将表单状态返回会话。');
+  if (config.features.actions) lines.push('按钮动作可用 @ToAssistant("用户意图", {字段名: 值})，第二个参数只提供执行该动作需要的数据。需要提交表单时，显式传递所需字段。');
   if (config.features.state) lines.push('本地变量可使用 @Set($变量, 值) 与 @Reset($变量)，按钮点击只在本地更新。');
   if (config.features.hostCalls) for (const capability of GENUI_CAPABILITIES.filter(item => config.capabilities.includes(item.name))) lines.push(`data = Query("${capability.name}", ${capability.args}, 默认值) 读取宿主数据，可用 @Run(data) 按需重新读取。`);
   if (config.features.html) lines.push('需要自由 HTML/CSS/SVG 时，使用 genui-html 代码围栏。文档继承语义颜色 CSS 变量。');
@@ -118,8 +121,9 @@ export function buildGenUIInstructions(value: unknown): string {
     lines.push('HTML 脚本在源码结束后执行，使用内联 script；绑定事件使用 addEventListener。');
     if (config.features.state) lines.push('通过 window.ompUI.getState()/setState(对象) 更新本地字段，表单通过 name 属性恢复输入。');
     if (config.features.hostCalls && config.capabilities.length) lines.push('通过 window.ompUI.call(能力名, 参数) 使用已公布能力。');
-    if (config.features.actions) lines.push('通过 window.ompUI.sendMessage(文本) 回传用户意图。');
+    if (config.features.actions) lines.push('通过 window.ompUI.sendMessage(文本, 可选的动作数据) 回传用户意图；动作数据只放相关字段。');
   }
+  if (config.features.html && config.features.visualEnhancements) lines.push('HTML 可使用 .omp-ui-gradient、.omp-ui-disclosure（原生 details）和 .omp-ui-button，分别提供渐变、带箭头的展开过渡和按钮反馈。可用自定义 CSS 覆盖这些类或 --omp-ui-gradient、--omp-ui-transition、--omp-ui-easing。');
   if (config.features.theme) lines.push('颜色使用 --genui-surface、--genui-text、--genui-muted、--genui-border、--genui-accent、--genui-success、--genui-warning、--genui-danger。');
   return lines.join('\n');
 }

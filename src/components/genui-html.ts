@@ -1,5 +1,9 @@
 import type { GenUIConfiguration } from '../lib/genui-config';
+import { genUIMathDelimiters } from '../lib/genui';
+import katexRuntime from 'katex/dist/katex.min.js?raw';
+import katexAutoRender from 'katex/dist/contrib/auto-render.min.js?raw';
 import choiceControls from './choice-controls.css?inline';
+import enhancements from './genui-enhancements.css?inline';
 
 export const GENUI_THEME_NAMES = ['surface', 'text', 'muted', 'border', 'accent', 'on-accent', 'success', 'warning', 'danger'] as const;
 export function genUITheme(element: Element): Record<string, string> {
@@ -26,12 +30,36 @@ export function genUIHtmlDocument(source: string, config: GenUIConfiguration, ch
   doc.head.append(styles);
   doc.documentElement.dataset.motion = theme.motion ?? 'rich';
   styles.textContent += `:root{--surface:var(--genui-surface);--surface-raised:var(--genui-surface);--text:var(--genui-text);--line:var(--genui-border);--accent:var(--genui-accent);--on-accent:var(--genui-on-accent);--accent-soft:color-mix(in srgb,var(--genui-accent) 16%,transparent);--focus-ring:0 0 0 2px var(--genui-accent);--motion-fast:var(--genui-motion-fast,140ms);--ease-enter:var(--genui-ease-enter,cubic-bezier(.16,1,.3,1))}${choiceControls}`;
+  if (!config.features.showFrame) {
+    styles.textContent += 'html,body{background:transparent}body{padding:0}';
+    doc.head.insertBefore(styles, csp.nextSibling);
+  }
+  if (config.features.visualEnhancements) {
+    doc.body.classList.add('omp-ui-enhanced');
+    const effectStyles = doc.createElement('style');
+    effectStyles.textContent = enhancements;
+    doc.head.insertBefore(effectStyles, csp.nextSibling);
+  }
+  if (source.includes('$') || source.includes('\\(') || source.includes('\\[')) {
+    const math = doc.createElement('script');
+    math.setAttribute('nonce', nonce);
+    math.textContent = `${katexRuntime}\n${katexAutoRender}\n;addEventListener('DOMContentLoaded', () => {
+      const options={delimiters:${JSON.stringify(genUIMathDelimiters)},output:'mathml',trust:false,ignoredClasses:['katex','katex-display'],errorCallback:()=>{}};
+      const observer=new MutationObserver(update);
+      function update(){observer.disconnect();try{renderMathInElement(document.body,options);}finally{observer.observe(document.body,{childList:true,characterData:true,subtree:true});}}
+      update();
+    });`;
+    doc.head.append(math);
+  }
   const bridge = doc.createElement('script');
   bridge.setAttribute('nonce', nonce);
   bridge.textContent = `(() => {
     const channel=${JSON.stringify(channel)}, pending=new Map(); let state=${JSON.stringify(config.features.state ? state : {}).replaceAll('<', '\\u003c')}, sequence=0;
     const emit=(type,fields={})=>parent.postMessage({channel,type,...fields},'*');
-    window.ompUI={getState:()=>structuredClone(state),setState:(value)=>{if(!${config.features.state})return; if(value&&typeof value==='object'&&!Array.isArray(value)){state={...state,...value};emit('state',{state});}},sendMessage:(text)=>{if(${config.features.actions}&&typeof text==='string')emit('action',{text,state});},call:(capability,args={})=>new Promise((resolve,reject)=>{if(!${config.features.hostCalls})return reject(Error('宿主能力已关闭'));const id=String(++sequence);const timeout=setTimeout(()=>{pending.delete(id);reject(Error('宿主调用超时，可重试'));},30000);pending.set(id,{resolve,reject,timeout});emit('call',{id,capability,args});})};
+    window.ompUI={getState:()=>structuredClone(state),setState:(value)=>{if(!${config.features.state})return; if(value&&typeof value==='object'&&!Array.isArray(value)){state={...state,...value};emit('state',{state});}},sendMessage:(text,context)=>{
+      if(!${config.features.actions}||typeof text!=='string')return;
+      emit('action',{text,context});
+    },call:(capability,args={})=>new Promise((resolve,reject)=>{if(!${config.features.hostCalls})return reject(Error('宿主能力已关闭'));const id=String(++sequence);const timeout=setTimeout(()=>{pending.delete(id);reject(Error('宿主调用超时，可重试'));},30000);pending.set(id,{resolve,reject,timeout});emit('call',{id,capability,args});})};
     addEventListener('message',event=>{if(event.source!==parent||event.data?.channel!==channel)return;const message=event.data;if(message.type==='result'){const call=pending.get(message.id);if(call){clearTimeout(call.timeout);pending.delete(message.id);message.error?call.reject(Error(message.error)):call.resolve(message.value);}}else if(message.type==='theme'){for(const [name,value]of Object.entries(message.theme))document.documentElement.style.setProperty('--genui-'+name,value);document.documentElement.dataset.motion=message.theme.motion??'rich';}else if(message.type==='verify')verify();});
     addEventListener('error',event=>emit('error',{error:event.message}));addEventListener('unhandledrejection',event=>emit('error',{error:String(event.reason)}));
     function fields(){if(!${config.features.state})return;document.querySelectorAll('input[name],select[name],textarea[name]').forEach(field=>{if(Object.hasOwn(state,field.name)){if(field.type==='checkbox')field.checked=!!state[field.name];else if(field.type==='radio')field.checked=state[field.name]===field.value;else field.value=String(state[field.name]??'');}});}

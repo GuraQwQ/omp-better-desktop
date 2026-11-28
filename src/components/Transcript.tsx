@@ -29,7 +29,7 @@ import DebugMessage from './DebugMessage';
 import { readQuestionResponse } from '../lib/question-response';
 
 const RichMessage = lazy(() => import('./RichMessage'));
-type GenUIContext = { configuration: GenUIConfiguration; sessionId?: string; sessionKey?: string; cwd: string; language: 'zh' | 'en'; onSend: (text: string) => Promise<void> };
+type GenUIContext = { configuration: GenUIConfiguration; sessionId?: string; sessionKey?: string; cwd: string; language: 'zh' | 'en'; onSend: (text: string) => Promise<void>; reviewMessageIds?: string[]; getReviewSession?: () => Promise<string> };
 
 type Activity = { kind: 'compaction' | 'retry'; since: number; attempt?: number; maxAttempts?: number };
 type Row = TranscriptItem | { kind: 'working'; id: string };
@@ -80,7 +80,7 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
   const rich = genui?.configuration.enabled && message.role === 'assistant';
   const renderText = (value: string, key?: number) => {
     const prompt = message.role === 'user' ? parseReferencedPrompt(displayUserPrompt(value)) : { body: value, references: [] };
-    return <div key={key} className="message-reference-text"><ReferenceCards references={prompt.references} /><div data-reference-kind="text">{rich ? <Suspense fallback={<Markdown text={value} t={t} live={live} />}><RichMessage text={value} id={key === undefined ? message.id : `${message.id}-${key}`} {...genui!} isStreaming={live} repairs={repairs} /></Suspense> : <Markdown text={prompt.body} t={t} live={live && message.role === 'assistant'} />}</div></div>;
+    return <div key={key} className="message-reference-text"><ReferenceCards references={prompt.references} /><div data-reference-kind="text">{rich ? <Suspense fallback={<Markdown text={value} t={t} live={live} />}><RichMessage text={value} id={key === undefined ? message.id : `${message.id}-${key}`} {...genui!} isStreaming={live} repairs={repairs} canReview={!active} autoRepair={genui?.reviewMessageIds?.includes(message.id)} /></Suspense> : <Markdown text={prompt.body} t={t} live={live && message.role === 'assistant'} />}</div></div>;
   };
   return <article data-message-id={message.id} className={`message message-${message.role}${activityOnly ? ' message-activity' : ''}${live ? ' is-streaming' : ''}`}>
     {message.role === 'user' && <div className="message-label">{t.you}</div>}

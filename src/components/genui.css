@@ -15,6 +15,11 @@
 .genui-content { padding: 16px; min-width: 0; }
 .genui-content:has(>iframe) { padding: 0; }
 .genui iframe { display: block; width: 100%; border: 0; background: var(--genui-surface); }
+.genui-frameless { border: 0; border-radius: 0; background: transparent; overflow: visible; }
+.genui-frameless .genui-toolbar { min-height: 0; padding: 0 0 4px; border: 0; justify-content: flex-end; }
+.genui.genui-frameless .genui-content { padding: 0; }
+.genui-frameless iframe { background: transparent; }
+.genui-frameless .genui-error { padding-inline: 0; }
 .genui-col,.genui-row,.genui-grid { display:flex; gap:12px; min-width:0; }
 .genui-col { flex-direction: column; }
 .genui-row { flex-wrap:wrap; align-items:center; }

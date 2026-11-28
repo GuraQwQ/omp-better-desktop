@@ -1,14 +1,17 @@
-import { request } from './bridge';
+import { native, request } from './bridge';
 import type { GenUIKind } from './genui';
+import type { GenUIReviewResult } from './genui-review';
 
 type State = Record<string, unknown>;
 export interface SavedGenUI { source: string; state: State; revision: string; configurationKey: string }
 interface Options { source: string; kind: GenUIKind; configurationKey: string; persistence: boolean; state: boolean }
-interface Snapshot { initialState: State; lastGood: string; loaded: boolean; error: string; remote: SavedGenUI | null | undefined }
+interface Snapshot { initialState: State; lastGood: string; loaded: boolean; error: string; remote: SavedGenUI | null | undefined; review: GenUIReviewResult | null | undefined; reviewing: boolean; reviewError: string }
 interface Backend {
   read(id: string): Promise<SavedGenUI | null>;
   write(value: { id: string; source: string; kind: GenUIKind; state: State; baseRevision: string | null; configurationKey: string }): Promise<SavedGenUI | null>;
   clear(): Promise<{ cleared: number }>;
+  readReview?(id: string): Promise<GenUIReviewResult | null>;
+  saveReview?(id: string, result: GenUIReviewResult): Promise<GenUIReviewResult>;
 }
 
 class GenUIView {
@@ -24,13 +27,19 @@ class GenUIView {
   private writes = 0;
   private editRevision = 0;
   private clearedSource?: string;
+  private reviewRead?: Promise<void>;
+  private reviewAbort?: AbortController;
+  private reviewWork?: Promise<void>;
+  private measuredHeight?: number;
   constructor(readonly id: string, readonly continuity: string | undefined, options: Options, private store: GenUIViews, initial: State = {}) {
     this.value = initial; this.options = options;
-    this.snapshot = { initialState: initial, lastGood: '', loaded: !options.persistence, error: '', remote: undefined };
+    this.snapshot = { initialState: initial, lastGood: '', loaded: !options.persistence, error: '', remote: undefined, review: undefined, reviewing: false, reviewError: '' };
   }
   get state() { return this.value; }
-  get evictable() { return !this.listeners.size && !this.timer && !this.writes && !this.snapshot.error; }
-  get pending() { return this.queue; }
+  get evictable() { return !this.listeners.size && !this.timer && !this.writes && !this.snapshot.error && !this.reviewAbort; }
+  get frameHeight() { return this.measuredHeight; }
+  measureFrame(height: number) { this.measuredHeight = height; }
+  get pending() { return Promise.all([this.queue, this.reviewWork]); }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; this.listeners.forEach(listener => listener()); }
@@ -38,6 +47,7 @@ class GenUIView {
   async activate(options: Options) {
     const version = ++this.readVersion;
     this.configure(options);
+    void this.loadReview();
     this.publish({ initialState: this.value, loaded: !options.persistence });
     if (!options.persistence) return;
     try {
@@ -49,6 +59,15 @@ class GenUIView {
       this.publish({ initialState: this.value, lastGood: this.snapshot.lastGood || (saved?.configurationKey === this.options.configurationKey ? saved.source : ''), error: '' });
     } catch (error) { if (version === this.readVersion) this.publish({ error: String(error) }); }
     finally { if (version === this.readVersion) this.publish({ loaded: true }); }
+  }
+  loadReview() {
+    if (!this.options.persistence) {
+      if (this.snapshot.review === undefined) this.publish({ review: null });
+      return Promise.resolve();
+    }
+    return this.reviewRead ??= (this.store.backend.readReview?.(this.id) ?? Promise.resolve(null))
+      .then(review => { if (this.snapshot.review === undefined) this.publish({ review }); })
+      .catch(error => this.publish({ review: null, reviewError: String(error) }));
   }
   configure(options: Options) {
     if (options.source !== this.options.source) this.editRevision++;
@@ -66,6 +85,33 @@ class GenUIView {
   }
   rendered(source: string) { if (this.snapshot.lastGood !== source) this.publish({ lastGood: source }); }
   refresh() { this.publish({ initialState: { ...this.value } }); }
+  review(revision: string, automatic: boolean, run: (signal: AbortSignal) => Promise<GenUIReviewResult>) {
+    if (this.reviewAbort || automatic && this.snapshot.review?.sourceRevision === revision) return;
+    if (!this.store.claimReview(this.id, revision) && automatic) return;
+    const controller = this.reviewAbort = new AbortController();
+    this.publish({ reviewing: true, reviewError: '' });
+    this.reviewWork = run(controller.signal).then(async result => {
+      if (controller.signal.aborted) return;
+      this.publish({ review: result });
+      if (result.source) this.refresh();
+      if (this.options.persistence) await this.store.backend.saveReview?.(this.id, result);
+    }).catch(error => {
+      if (!controller.signal.aborted) this.publish({ reviewError: String(error) });
+    }).finally(() => {
+      this.reviewAbort = undefined;
+      this.reviewWork = undefined;
+      this.publish({ reviewing: false });
+    });
+  }
+  cancelReview() { this.reviewAbort?.abort(); }
+  revertReview() {
+    const previous = this.snapshot.review;
+    if (!previous?.source) return;
+    const result = { sourceRevision: previous.sourceRevision, source: null };
+    this.publish({ review: result, lastGood: '', reviewError: '' });
+    this.refresh();
+    if (this.options.persistence) void this.store.backend.saveReview?.(this.id, result).catch(error => this.publish({ reviewError: String(error) }));
+  }
   flush() {
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined; this.save(); }
     return this.queue;
@@ -106,15 +152,23 @@ class GenUIView {
     if (!restore) return this.save();
   }
   cancelQueued() { this.epoch++; this.readVersion++; clearTimeout(this.timer); this.timer = undefined; return this.editRevision; }
-  cleared(editRevision: number) { this.revision = null; this.clearedSource = this.editRevision === editRevision ? this.options.source : undefined; this.publish({ remote: undefined, error: '', loaded: true }); }
+  cleared(editRevision: number) { this.revision = null; this.clearedSource = this.editRevision === editRevision ? this.options.source : undefined; this.publish({ remote: undefined, error: '', loaded: true, review: null, reviewError: '' }); }
   clearFailed(error: unknown) { this.publish({ loaded: true, error: String(error) }); }
 }
 
 export class GenUIViews {
   private views = new Map<string, GenUIView>();
+  private reviewAttempts = new Set<string>();
   private clearing?: Promise<{ cleared: number }>;
   ready: Promise<unknown> = Promise.resolve();
   constructor(readonly backend: Backend) {}
+  claimReview(id: string, revision: string) {
+    const key = `${id}\n${revision}`;
+    if (this.reviewAttempts.has(key)) return false;
+    this.reviewAttempts.add(key);
+    if (this.reviewAttempts.size > 2048) this.reviewAttempts.delete(this.reviewAttempts.values().next().value!);
+    return true;
+  }
   open(id: string, options: Options, continuity?: string) {
     let view = this.views.get(id);
     if (!view) {
@@ -129,7 +183,7 @@ export class GenUIViews {
   clear() {
     if (this.clearing) return this.clearing;
     const views = [...this.views.values()];
-    const revisions = views.map(view => view.cancelQueued());
+    const revisions = views.map(view => { view.cancelReview(); return view.cancelQueued(); });
     const pending = views.map(view => view.pending);
     // 已发出的写入先结束，再清空；之后的新编辑在清空完成后保存。
     const cleared = Promise.all(pending).then(() => this.backend.clear()).then(result => { views.forEach((view, index) => view.cleared(revisions[index])); return result; }).catch(error => { views.forEach(view => view.clearFailed(error)); throw error; });
@@ -139,4 +193,10 @@ export class GenUIViews {
   }
 }
 
-export const genUIViews = new GenUIViews({ read: id => request('genui.get', { id }), write: value => request('genui.save', value), clear: () => request('genui.clear') });
+export const genUIViews = new GenUIViews({
+  read: id => request('genui.get', { id }),
+  write: value => request('genui.save', value),
+  clear: () => request('genui.clear'),
+  readReview: native ? id => request('genui.review.get', { id }) : undefined,
+  saveReview: native ? (id, value) => request('genui.review.save', { id, ...value }) : undefined,
+});

@@ -2,6 +2,9 @@ import { action, createLibrary, defineComponent, FormNameContext, reactive, useF
 import { createContext, lazy, Suspense, useContext, useId, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { z } from 'zod/v4';
 import { ChevronRight } from 'lucide-react';
 import { GENUI_COMPONENTS, exposedGenUIFields, type GenUIConfiguration, type GenUIField } from '../lib/genui-config';
@@ -14,6 +17,14 @@ export const GenUILanguage = createContext<Language>('zh');
 
 const MathView = lazy(() => import('./genui-heavy').then(module => ({ default: module.GenUIMath })));
 const MapView = lazy(() => import('./genui-heavy').then(module => ({ default: module.GenUIMap })));
+function FormulaText({ text }: { text: string }) {
+  const parts = text.split(/(?<!\\)(\$\$[\s\S]+?\$\$|\$(?!\$)(?:\\.|[^$\n])+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\])/);
+  return parts.map((part, index) => {
+    if (index % 2 === 0) return part;
+    const size = part.startsWith('$$') || part.startsWith('\\') ? 2 : 1;
+    return <Suspense key={index} fallback={part}><MathView expression={part.slice(size, -size)} display={part.startsWith('$$') || part.startsWith('\\[')} /></Suspense>;
+  });
+}
 const clamp = (value: unknown, fallback: number, minimum = 0, maximum = 64) => typeof value === 'number' && Number.isFinite(value) ? Math.min(maximum, Math.max(minimum, value)) : fallback;
 
 function schema(field: GenUIField, config: GenUIConfiguration): z.ZodType {
@@ -148,14 +159,17 @@ function renderComponent(name: string, renderProps: ComponentRenderProps, config
     case 'Box': return <div style={{ padding: clamp(props.padding, 0) }}>{children()}</div>;
     case 'Divider': return <hr />;
     case 'Spacer': return <div style={{ height: clamp(props.size, 12) }} />;
-    case 'Title': { const level = Math.round(clamp(props.level, 2, 1, 4)); return level === 1 ? <h1>{String(props.text)}</h1> : level === 2 ? <h2>{String(props.text)}</h2> : level === 3 ? <h3>{String(props.text)}</h3> : <h4>{String(props.text)}</h4>; }
-    case 'Text': return <p>{String(props.text)}</p>;
-    case 'Caption': return <small>{String(props.text)}</small>;
+    case 'Title': {
+      const Heading = (['h1', 'h2', 'h3', 'h4'] as const)[Math.round(clamp(props.level, 2, 1, 4)) - 1];
+      return <Heading><FormulaText text={String(props.text)} /></Heading>;
+    }
+    case 'Text': return <p><FormulaText text={String(props.text)} /></p>;
+    case 'Caption': return <small><FormulaText text={String(props.text)} /></small>;
     case 'Badge': return <span className={`genui-badge genui-tone-${props.tone || 'neutral'}`}>{String(props.text)}</span>;
     case 'Code': return <pre><code>{String(props.text)}</code></pre>;
-    case 'Markdown': return <ReactMarkdown urlTransform={(url, key) => safeGenUIUrl(url, key === 'src') ?? ''} remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <ExternalLink url={href} label={children} />, img: ({ src, alt }) => <ZoomableImage src={safeGenUIUrl(src, true)} alt={alt} /> }}>{String(props.text)}</ReactMarkdown>;
+    case 'Markdown': return <ReactMarkdown urlTransform={(url, key) => safeGenUIUrl(url, key === 'src') ?? ''} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={{ a: ({ href, children }) => <ExternalLink url={href} label={children} />, img: ({ src, alt }) => <ZoomableImage src={safeGenUIUrl(src, true)} alt={alt} /> }}>{String(props.text)}</ReactMarkdown>;
     case 'Link': return <ExternalLink url={props.url} label={String(props.label)} />;
-    case 'List': return <ul>{(props.items as string[]).map((item, index) => <li key={index}>{item}</li>)}</ul>;
+    case 'List': return <ul>{(props.items as string[]).map((item, index) => <li key={index}><FormulaText text={item} /></li>)}</ul>;
     case 'Button': return <ActionButton props={props} config={config} />;
     case 'Form': return <FormNameContext.Provider value={String(props.name || statementId || 'form')}><div className="genui-col">{children()}</div></FormNameContext.Provider>;
     case 'Table': return <div className="genui-table-scroll"><table>{!!props.caption && <caption>{String(props.caption)}</caption>}<thead><tr>{(props.columns as string[]).map((item, index) => <th key={index}>{item}</th>)}</tr></thead><tbody>{(props.rows as unknown[][]).map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column}>{String(cell ?? '')}</td>)}</tr>)}</tbody></table></div>;

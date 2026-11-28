@@ -10,7 +10,7 @@ use omp_rpc::{Client, ClientOptions, Event, RpcInbound};
 use portable_pty::{CommandBuilder, PtySize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     process::Command,
@@ -48,6 +48,7 @@ pub struct Session {
     pub path: Arc<Mutex<Option<PathBuf>>>,
     settled: Arc<AtomicBool>,
     side_running: Arc<AtomicBool>,
+    review_pending: Arc<Mutex<HashSet<String>>>,
     swarm: Arc<crate::swarm::Control>,
     capture_context: PathBuf,
     launch: crate::launch::ResolvedLaunch,
@@ -156,6 +157,7 @@ impl Sessions {
                 active.as_deref() != Some(id.as_str())
                     && session.settled.load(Ordering::Acquire)
                     && !session.side_running.load(Ordering::Acquire)
+                    && session.review_pending.lock().unwrap().is_empty()
                     && !session.swarm.busy()
                     && !session.questions.has_pending()
                     && Arc::strong_count(&session.client) == 1
@@ -258,6 +260,9 @@ impl Sessions {
             .args(["--mode", "rpc-ui"])
             .args(&launch.arguments);
         process.arg("--extension").arg(swarm_extension);
+        process
+            .arg("--extension")
+            .arg(crate::genui::install_review(root)?);
         if async_questions {
             let overlay = crate::questions::install_overlay(root)?;
             process.arg(format!("--config={}", overlay.display()));
@@ -304,6 +309,7 @@ impl Sessions {
             state["isSettled"].as_bool().unwrap_or(false),
         ));
         let side_running = Arc::new(AtomicBool::new(false));
+        let review_pending = Arc::new(Mutex::new(HashSet::new()));
         let swarm = Arc::new(crate::swarm::Control::default());
         let path_cell = Arc::new(Mutex::new(actual_path.clone()));
         let result = json!({"id":id,"cwd":cwd,"path":actual_path,"state":state});
@@ -316,6 +322,7 @@ impl Sessions {
                 path: path_cell.clone(),
                 settled: settled.clone(),
                 side_running: side_running.clone(),
+                review_pending: review_pending.clone(),
                 swarm: swarm.clone(),
                 capture_context: capture_context.clone(),
                 launch,
@@ -332,6 +339,12 @@ impl Sessions {
             // 单独消费事件，控制请求不会排在 UI 渲染之后。
             while let Ok(event) = receiver.recv() {
                 let event = event_value(event);
+                if let Some(review_id) = crate::genui::review_finish(&event) {
+                    review_pending.lock().unwrap().remove(&review_id);
+                    emit(&app, &id, event);
+                    app.state::<crate::Desktop>().sessions.release_idle(&app);
+                    continue;
+                }
                 if let Some(payload) = crate::swarm::event(&event) {
                     swarm.publish(&payload);
                     let mut event = payload;
@@ -387,6 +400,24 @@ impl Sessions {
                 let finished = event["type"] == "session_settled"
                     || event["type"] == "prompt_result" && event["sessionSettled"] == true
                     || event["type"] == "btw_record" && !side_running.load(Ordering::Acquire);
+                if matches!(event["type"].as_str(), Some("session_settled" | "prompt_result"))
+                    && finished
+                    && crate::config(&browser_root).is_ok_and(|cfg| {
+                        let genui = &cfg["preferences"]["generativeUI"];
+                        genui["enabled"] == true
+                            && (genui["features"]["autoReview"] == true || genui["features"]["autoRepair"] == true)
+                    })
+                    && review_pending.lock().unwrap().insert("generation-settled".into())
+                {
+                    // 让后台会话的桌面复查请求先收到结束帧并接管进程寿命。
+                    let pending = review_pending.clone();
+                    let owner = app.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_secs(3));
+                        pending.lock().unwrap().remove("generation-settled");
+                        owner.state::<crate::Desktop>().sessions.release_idle(&owner);
+                    });
+                }
                 emit(&app, &id, event);
                 if finished {
                     app.state::<crate::Desktop>().sessions.release_idle(&app);
@@ -456,7 +487,16 @@ impl Sessions {
         frame: Value,
         question_id: Option<&str>,
     ) -> Result<Value, String> {
-        let (client, settled, side_running, path_cell, capture_context, questions, access) = {
+        let (
+            client,
+            settled,
+            side_running,
+            review_pending,
+            path_cell,
+            capture_context,
+            questions,
+            access,
+        ) = {
             let sessions = self.sessions.lock().unwrap();
             let session = sessions
                 .get(id)
@@ -465,6 +505,7 @@ impl Sessions {
                 session.client.clone(),
                 session.settled.clone(),
                 session.side_running.clone(),
+                session.review_pending.clone(),
                 session.path.clone(),
                 session.capture_context.clone(),
                 session.questions.clone(),
@@ -475,10 +516,12 @@ impl Sessions {
         if access.deleting.load(Ordering::Acquire) {
             return Err("Conversation deletion is in progress. Retry after it finishes.".into());
         }
-        let is_prompt = matches!(
-            frame["type"].as_str(),
-            Some("prompt" | "abort_and_prompt" | "steer" | "follow_up")
-        );
+        let review_control = crate::genui::review_control(&frame);
+        let is_prompt = review_control.is_none()
+            && matches!(
+                frame["type"].as_str(),
+                Some("prompt" | "abort_and_prompt" | "steer" | "follow_up")
+            );
         if is_prompt {
             settled.store(false, Ordering::Release);
             if let Err(error) = request_capture::update_context(
@@ -490,6 +533,9 @@ impl Sessions {
         }
         let command_type = frame["type"].as_str().unwrap_or("").to_owned();
         let starting_side = command_type == "btw" && !side_running.swap(true, Ordering::AcqRel);
+        if let Some((id, false)) = &review_control {
+            review_pending.lock().unwrap().insert(id.clone());
+        }
         let clears_questions = matches!(
             command_type.as_str(),
             "abort"
@@ -515,8 +561,16 @@ impl Sessions {
         if starting_side && result.is_err() {
             side_running.store(false, Ordering::Release);
         }
+        if let Some((id, cancel)) = review_control
+            && (cancel
+                || !result
+                    .as_ref()
+                    .is_ok_and(|value| value["agentInvoked"] == false))
+        {
+            review_pending.lock().unwrap().remove(&id);
+        }
         if let Ok(value) = &result {
-            if value["agentInvoked"] == false {
+            if is_prompt && value["agentInvoked"] == false {
                 settled.store(true, Ordering::Release);
             }
             if let Some(path) = value["sessionFile"].as_str() {

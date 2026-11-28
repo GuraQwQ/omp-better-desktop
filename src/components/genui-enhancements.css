@@ -1,0 +1,58 @@
+:where(.omp-ui-enhanced) {
+  --omp-ui-gradient: linear-gradient(135deg, color-mix(in srgb, var(--genui-accent) 14%, var(--genui-surface)), var(--genui-surface) 75%);
+  --omp-ui-transition: 220ms;
+  --omp-ui-easing: cubic-bezier(.2,.75,.24,1.25);
+}
+
+:where(.omp-ui-enhanced) :is(.omp-ui-gradient, .genui-card) { background-image: var(--omp-ui-gradient); }
+:where(.omp-ui-enhanced) :is(.omp-ui-button, .genui-button) {
+  --omp-ui-button-fill: color-mix(in srgb, var(--genui-accent) 88%, var(--genui-surface));
+  background-image: linear-gradient(145deg, var(--omp-ui-button-fill), var(--genui-accent));
+  color: var(--genui-on-accent);
+}
+:where(.omp-ui-enhanced) .omp-ui-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: .5em;
+  list-style: none;
+  cursor: pointer;
+}
+:where(.omp-ui-enhanced) .omp-ui-disclosure > summary::before {
+  content: '';
+  flex: none;
+  inline-size: .45em;
+  block-size: .45em;
+  border-inline-end: 1.5px solid;
+  border-block-start: 1.5px solid;
+  transform: rotate(45deg);
+}
+:where(.omp-ui-enhanced) .omp-ui-disclosure[open] > summary::before { transform: rotate(135deg); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='reduced']) :where(.omp-ui-enhanced) :is(.omp-ui-button, .genui-button) {
+    transition: transform var(--omp-ui-transition) var(--omp-ui-easing), filter var(--omp-ui-transition) ease;
+  }
+  :root:not([data-motion='reduced']) :where(.omp-ui-enhanced) :is(.omp-ui-button, .genui-button):hover:not(:disabled) {
+    filter: brightness(1.06);
+    transform: translateY(-1px);
+  }
+  :root:not([data-motion='reduced']) :where(.omp-ui-enhanced) :is(.omp-ui-button, .genui-button):active:not(:disabled) {
+    transform: scale(.97);
+  }
+  :root:not([data-motion='reduced']) :where(.omp-ui-enhanced) .omp-ui-disclosure > summary::before {
+    transition: transform var(--omp-ui-transition) var(--omp-ui-easing);
+  }
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    :root:not([data-motion='reduced']) :where(.omp-ui-enhanced) :is(.omp-ui-disclosure, .genui-accordion) {
+      interpolate-size: allow-keywords;
+    }
+    :root:not([data-motion='reduced']) :where(.omp-ui-enhanced) :is(.omp-ui-disclosure, .genui-accordion)::details-content {
+      block-size: 0;
+      overflow: clip;
+      transition: block-size var(--omp-ui-transition) ease, content-visibility var(--omp-ui-transition) allow-discrete;
+    }
+    :root:not([data-motion='reduced']) :where(.omp-ui-enhanced) :is(.omp-ui-disclosure, .genui-accordion)[open]::details-content {
+      block-size: auto;
+    }
+  }
+}

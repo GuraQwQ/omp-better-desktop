@@ -1,5 +1,6 @@
 import { buildGenUIInstructions, normalizeGenUIConfiguration } from './genui-config';
 import { questionResponseText, readQuestionResponse } from './question-response';
+import { displayGenUIAction } from './genui';
 const applied = new Map<string, string>();
 const start = '[omp-desktop-genui]\n';
 const end = '\n[/omp-desktop-genui]\n\n';
@@ -22,7 +23,7 @@ export function displayUserPrompt(message: string) {
   const index = message.startsWith(start) ? message.indexOf(end) : -1;
   const text = index < 0 ? message : message.slice(index + end.length);
   const response = readQuestionResponse({ id: '', role: 'user', content: text });
-  return response ? questionResponseText(response) : text;
+  return response ? questionResponseText(response) : displayGenUIAction(text);
 }
 export function isLegacyGenUIRepair(message: string) {
   const text = displayUserPrompt(message);

@@ -4,10 +4,49 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
+
+pub fn install_review(root: &Path) -> Result<PathBuf, String> {
+    let _lock = crate::storage::storage_lock(root)?;
+    let path = root.join("desktop-extensions/genui-review/index.ts");
+    let source = include_bytes!("../../extensions/desktop-genui-review/index.ts");
+    if !fs::read(&path).is_ok_and(|bytes| bytes == source.as_slice()) {
+        crate::storage::atomic_write(&path, source)?;
+    }
+    Ok(path)
+}
+
+pub fn review_control(frame: &Value) -> Option<(String, bool)> {
+    if frame["type"] != "prompt" {
+        return None;
+    }
+    let message = frame["message"]
+        .as_str()?
+        .strip_prefix("/omp-desktop-genui-review ")?;
+    let value: Value = serde_json::from_str(message).ok()?;
+    let id = value["id"].as_str()?;
+    uuid::Uuid::parse_str(id).ok()?;
+    let cancel = value["cancel"] == true;
+    (cancel
+        || value["prompt"]
+            .as_str()
+            .is_some_and(|prompt| !prompt.is_empty() && prompt.encode_utf16().count() <= 4096))
+    .then(|| (id.to_owned(), cancel))
+}
+
+pub fn review_finish(event: &Value) -> Option<String> {
+    if event["type"] != "extension_ui_request"
+        || event["method"] != "setStatus"
+        || event["statusKey"] != "desktop:genui-review"
+    {
+        return None;
+    }
+    let payload: Value = serde_json::from_str(event["statusText"].as_str()?).ok()?;
+    payload["id"].as_str().map(str::to_owned)
+}
 
 struct HtmlDocument {
     html: String,
@@ -226,6 +265,28 @@ pub fn execute(root: &Path, request: &Value) -> Result<Value, String> {
     }
     if operation == "genui.call" {
         return capability(Path::new(text(request, "cwd")?), request, &config);
+    }
+    if matches!(operation, "genui.review.get" | "genui.review.save") {
+        if config["features"]["persistence"].as_bool() != Some(true) {
+            return Ok(Value::Null);
+        }
+        let id = format!("review:{}", text(request, "id")?);
+        if operation == "genui.review.get" {
+            return if root.join("genui.sqlite").exists() {
+                Ok(read(&database(root)?, &id)?.unwrap_or(Value::Null))
+            } else {
+                Ok(Value::Null)
+            };
+        }
+        let revision = text(request, "sourceRevision")?;
+        let result = json!({"sourceRevision":revision, "source":request["source"].as_str()});
+        database(root)?
+            .execute(
+                "INSERT INTO documents (id,body,revision) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body,revision=excluded.revision",
+                params![id, result.to_string(), revision],
+            )
+            .map_err(|error| error.to_string())?;
+        return Ok(result);
     }
     if config["features"]["persistence"].as_bool() != Some(true) {
         return Ok(Value::Null);

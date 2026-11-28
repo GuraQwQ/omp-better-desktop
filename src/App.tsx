@@ -53,6 +53,7 @@ import { applyMotion, normalizeMotion } from './lib/motion';
 import { answerableQuestion, clearQuestions, completeQuestion, questionDraft, updateQuestionDraft } from './lib/question-draft';
 import { matchesShortcut, shortcutValue } from './lib/desktop-preferences';
 import { sendGenUIPrompt, displayUserPrompt } from './lib/genui-prompt';
+import { genUIReviewCommand, reviewCompletedGenUI } from './lib/genui-review';
 import { normalizeGenUIConfiguration } from './lib/genui-config';
 import { useDesktopSchedules } from './lib/use-desktop-schedules';
 import { useWorkspaceLayout } from './lib/use-workspace-layout';
@@ -140,6 +141,8 @@ export default function App() {
   const t = copy(bootstrap.preferences.language);
   const alerts = useRef({ notify: true, t });
   alerts.current = { notify: bootstrap.preferences.notifyOnDone !== false, t };
+  const genUISettings = useRef(bootstrap.preferences.generativeUI);
+  genUISettings.current = bootstrap.preferences.generativeUI;
   const ranAt = useRef(new Map<string, number>());
   const allSessions = uniqueSessions(Object.values(sessions));
   const selected = sessions[activeId];
@@ -191,7 +194,7 @@ export default function App() {
   const busy = isSessionRunning(session);
   const layoutKey = `${sidebar}:${inspector}:${desktopTab}`;
   const swarmEnabled = bootstrap.preferences.features?.swarm === true;
-  const slashCommands = mergeCommandEntries(commandCatalog, [...(session?.state.availableCommands ?? []).filter((entry: CatalogEntry) => entry.name !== 'swarm'), ...(swarmEnabled ? [{ name: 'swarm', kind: 'slash', source: 'extension', description: bootstrap.preferences.language === 'zh' ? '打开代理面板或指定协作目标' : 'Open agents or enter a collaboration goal' } as CatalogEntry] : [])]);
+  const slashCommands = mergeCommandEntries(commandCatalog, [...(session?.state.availableCommands ?? []).filter((entry: CatalogEntry) => entry.name !== 'swarm' && entry.name !== genUIReviewCommand), ...(swarmEnabled ? [{ name: 'swarm', kind: 'slash', source: 'extension', description: bootstrap.preferences.language === 'zh' ? '打开代理面板或指定协作目标' : 'Open agents or enter a collaboration goal' } as CatalogEntry] : [])]);
   const pending = Object.values(sessions).flatMap(s => s.pending.map(question => ({ sessionId: s.id, title: s.title, question })));
   const showError = useCallback((value: unknown) => { if (value instanceof DOMException && value.name === 'AbortError') return; setError(value instanceof Error ? value.message : String(value)); }, []);
   const openDesktop = (tab: DesktopTab) => { setPage(null); setInspector(null); setDesktopTab(tab); setSettingsOpen(false); };
@@ -242,7 +245,12 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     let disposed = false;
     void onDesktopEvent(payload => {
+      const completed = payload.event.type === 'session_settled' || payload.event.type === 'prompt_result' && payload.event.sessionSettled === true ? lifecycle.current[payload.sessionId] : undefined;
       lifecycle.event(payload);
+      if (completed) {
+        const ids = reviewCompletedGenUI(completed, genUISettings.current);
+        if (ids?.length) lifecycle.update(completed.id, value => ({ ...value, state: { ...value.state, desktopReviewMessageIds: [...new Set([...(value.state.desktopReviewMessageIds ?? []), ...ids])].slice(-128) } }));
+      }
       sideQuestions.event(payload);
       if (payload.event.type === 'extension_ui_request' && payload.event.method === 'set_editor_text') changeDraft(getDraft(payload.sessionId), payload.event.text ?? '');
       if (payload.event.type === 'agent_start') ranAt.current.set(payload.sessionId, Date.now());
@@ -676,7 +684,7 @@ export default function App() {
     referenceSource={{ sessionId: session.id, sessionPath: session.path, sessionTitle: session.title }}
     onReference={value => committedTranscriptActions.current.reference(value)}
     sideQuestionThreads={sideQuestionThreads} onSideQuestionThread={id => committedTranscriptActions.current.openSideQuestionThread(id)}
-    genui={{ configuration: normalizeGenUIConfiguration(bootstrap.preferences.generativeUI), sessionId: session.historyOnly ? undefined : session.id, sessionKey: sessionKey(session), cwd, language: bootstrap.preferences.language, onSend: text => committedTranscriptActions.current.send(text, true) }}
+    genui={{ configuration: normalizeGenUIConfiguration(bootstrap.preferences.generativeUI), sessionId: session.historyOnly ? undefined : session.id, sessionKey: sessionKey(session), cwd, language: bootstrap.preferences.language, onSend: text => committedTranscriptActions.current.send(text, true), reviewMessageIds: session.state.desktopReviewMessageIds, getReviewSession: session.historyOnly ? () => lifecycle.run(async () => (await prepareSession(true, { source: session, cwd, draftKey, revision: selectionRevision.current })).id) : undefined }}
     messages={session.messages} t={t} busy={busy} runStartedAt={session.state.desktopRunStartedAt} activity={session.state.activity}
     actionsDisabled={sending || messageAction} onEdit={message => committedTranscriptActions.current.editMessage(message)} onRetry={() => committedTranscriptActions.current.retryTurn()}
     loadEarlier={session.nextCursor ? () => committedTranscriptActions.current.earlier() : undefined}

@@ -1,4 +1,27 @@
 export type GenUIKind = 'openui' | 'html';
+export const genUIMathDelimiters = [
+  { left: '$$', right: '$$', display: true },
+  { left: '\\[', right: '\\]', display: true },
+  { left: '\\(', right: '\\)', display: false },
+  { left: '$', right: '$', display: false },
+];
+const actionMarker = '\n\n[omp-desktop-genui-action]\n';
+const actionEnd = '\n[/omp-desktop-genui-action]';
+export function genUIActionMessage(text: string, context: unknown) {
+  if (context == null || typeof context === 'object' && !Object.keys(context).length) return text;
+  return `${text}${actionMarker}${JSON.stringify(context)}${actionEnd}`;
+}
+export function displayGenUIAction(text: string) {
+  const index = text.lastIndexOf(actionMarker);
+  if (index >= 0 && text.endsWith(actionEnd)) {
+    try { JSON.parse(text.slice(index + actionMarker.length, -actionEnd.length)); return text.slice(0, index); } catch { return text; }
+  }
+  const legacy = /\n\n(?:界面 [^\s]+-genui-\d+ 当前状态：|UI [^\s]+-genui-\d+ state: )(\{.*\})$/s.exec(text);
+  if (legacy) {
+    try { JSON.parse(legacy[1]); return text.slice(0, legacy.index); } catch { return text; }
+  }
+  return text;
+}
 export interface GenUIBlock { kind: GenUIKind; source: string; index: number; start: number; end: number; complete: boolean; previous?: GenUIBlock }
 export type GenUIRepairs = Record<string, GenUIBlock>;
 export function collectGenUIRepairs(texts: Iterable<string>): GenUIRepairs {
@@ -29,11 +52,6 @@ export function extractGenUIBlocks(text: string): GenUIBlock[] {
   }
   if (fence?.kind) blocks.push({ kind: fence.kind, source: text.slice(fence.content), index: blocks.length, start: fence.start, end: text.length, complete: false });
   return blocks;
-}
-
-export function genUIRepairMessage(id: string, kind: GenUIKind, source: string, error: string, state: Record<string, unknown>) {
-  const marker = (name: string, value: string) => `${kind === 'html' ? '<!--' : '//'} ${name}: ${value}${kind === 'html' ? ' -->' : ''}`;
-  return `请修复生成式界面 ${id}，保留用户当前输入和已有功能。输出完整的 ${kind === 'html' ? 'genui-html' : 'openui'} 代码围栏，前两行必须为：\n${marker('omp-genui-target',id)}\n${marker('omp-genui-base',genUIRevision(source))}\n错误：${error}\n当前本地状态：${JSON.stringify(state)}\n当前源码：\n${source}`;
 }
 
 export function genUIRepairTarget(source: string): string | undefined {
