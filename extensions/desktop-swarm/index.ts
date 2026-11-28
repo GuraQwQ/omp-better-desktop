@@ -38,23 +38,34 @@ export default function desktopSwarm(api: ExtensionAPI) {
     { name: 'swarm_wait', description: '确认已经处理的消息序号并进入等待。工具立即返回，随后结束本回合；匹配的新消息会启动下一回合，不需要轮询。', parameters: type.Object({ since: type.Optional(type.Number()) }), action: 'wait' },
   ]) api.registerTool({ ...tool, parameters: tool.parameters as ToolDefinition['parameters'], label: tool.name, defaultInactive: true, execute: run(tool.action) });
 
-  api.registerCommand('desktop-swarm', {
+  api.registerCommand('swarm', {
     description: '桌面协作控制',
     handler: async (text, context) => {
-      let requestId: string | undefined;
-      try {
-        const input = JSON.parse(text);
-        requestId = typeof input.requestId === 'string' ? input.requestId : undefined;
-        const binding = await get(context);
-        if (!binding || binding.name !== 'coordinator') throw Error('桌面控制命令仅用于主会话。');
-        await binding.runtime.control(input, 'coordinator', true);
-        (binding.runtime as Runtime).publish(requestId);
-      } catch (error) {
-        const binding = await get(context).catch(() => undefined);
-        if (binding) (binding.runtime as Runtime).publish(requestId, String(error instanceof Error ? error.message : error));
-        else context.ui.setStatus('desktop:swarm', JSON.stringify({ requestId, error: String(error) }));
-      }
+      const binding = await get(context);
+      if (!binding || binding.name !== 'coordinator') throw Error('协作命令仅用于主会话。');
+      if (!binding.runtime.snapshot().enabled) throw Error('请先在进阶设置中开启 Swarm 协作。');
+      await binding.runtime.control(text.trim() ? { action: 'create', args: { task: text.trim() } } : { action: 'status' }, 'coordinator', true);
+      (binding.runtime as Runtime).publish();
     },
+  });
+  api.on('input', async (event, context) => {
+    const prefix = '/swarm --desktop-control ';
+    if (event.source !== 'rpc' || !event.text.startsWith(prefix)) return;
+    let requestId: string | undefined;
+    let binding: Awaited<ReturnType<typeof get>> = undefined;
+    try {
+      const input = JSON.parse(event.text.slice(prefix.length));
+      requestId = typeof input.requestId === 'string' ? input.requestId : undefined;
+      binding = await get(context);
+      if (!binding || binding.name !== 'coordinator') throw Error('桌面控制命令仅用于主会话。');
+      await binding.runtime.control(input, 'coordinator', true);
+      (binding.runtime as Runtime).publish(requestId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (binding) (binding.runtime as Runtime).publish(requestId, message);
+      else context.ui.setStatus('desktop:swarm', JSON.stringify({ requestId, error: message }));
+    }
+    return { handled: true };
   });
   api.on('session_start', async (_event, context) => {
     const binding = await get(context);

@@ -333,10 +333,31 @@ fn search(root: &Path, request: &Value) -> Result<Value, String> {
     for session in sessions.as_array().unwrap() {
         let path = session["path"].as_str().unwrap_or_default();
         if let Err(error) = history::visit_messages(root, Path::new(path), |message, row| {
-            if !matches!(message["role"].as_str(), Some("user" | "assistant")) {
+            if !matches!(message["role"].as_str(), Some("user" | "assistant"))
+                || (message["role"] == "user"
+                    && message["synthetic"] == true
+                    && message["parentIrc"].is_null())
+            {
                 return;
             }
             let body = visible_text(&message["content"]);
+            let authored = body
+                .strip_prefix("[omp-desktop-genui]\n")
+                .and_then(|prompt| prompt.split_once("\n[/omp-desktop-genui]\n\n"))
+                .map_or(body.as_str(), |(_, prompt)| prompt);
+            if message["role"] == "user"
+                && authored
+                    .strip_prefix("请修复生成式界面 ")
+                    .and_then(|prompt| prompt.split_once("，保留用户当前输入和已有功能。"))
+                    .is_some_and(|(target, prompt)| {
+                        target.contains("-genui-")
+                            && prompt.contains(&format!("omp-genui-target: {target}"))
+                            && prompt.contains("omp-genui-base: ")
+                            && prompt.contains("\n当前源码：\n")
+                    })
+            {
+                return;
+            }
             if !body.to_lowercase().contains(&query) {
                 return;
             }

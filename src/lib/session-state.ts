@@ -56,7 +56,7 @@ function reduceEvent(session: SessionView, event: Json): SessionView {
   if (event.type === 'desktop_swarm') {
     if (event.rootSessionId && session.state.sessionId && event.rootSessionId !== session.state.sessionId) return session;
     const swarm = mergeSwarmSnapshot(event.snapshot, session.swarm, session.state.sessionId);
-    return swarm === session.swarm ? session : { ...session, swarm };
+    return swarm === session.swarm ? session : { ...session, swarm, ...(swarm?.title ? { hidden: false } : {}) };
   }
   if (event.type === 'desktop_status') {
     if (event.status === 'released' || event.status === 'disconnected') return { ...clearQuestions(session), path: event.path === null && !session.messages.length ? undefined : event.path ?? session.path, historyOnly: true, status: 'ready', state: { ...session.state, isStreaming: false, isSettled: true, activity: undefined, desktopRunStartedAt: undefined } };
@@ -71,6 +71,7 @@ function reduceEvent(session: SessionView, event: Json): SessionView {
   if (event.type === 'auto_compaction_end' || event.type === 'auto_retry_end') return { ...session, state: { ...session.state, activity: undefined } };
   if (event.type === 'queue_update') return { ...session, state: { ...session.state, queuedMessages: { steering: event.steering ?? [], followUp: event.followUp ?? [], ...(event.liveSteered !== undefined ? { liveSteered: event.liveSteered } : {}) } } };
   if (event.type === 'available_commands_update') return { ...session, state: { ...session.state, availableCommands: event.commands ?? [] } };
+  if (event.type === 'thinking_level_changed') return { ...session, state: { ...session.state, thinkingLevel: event.thinkingLevel, configuredThinkingLevel: event.configured ?? event.thinkingLevel } };
   if (event.type === 'todo_auto_clear') return { ...session, state: { ...session.state, todoPhases: [] } };
   if (event.type === 'session_info_update') {
     const changed = !!session.state.sessionId && !!event.sessionId && event.sessionId !== session.state.sessionId;
@@ -142,11 +143,18 @@ function reduceEvent(session: SessionView, event: Json): SessionView {
   }
   if (event.type === 'command_output') return { ...session, messages: [...session.messages, { id: `command-${event.id ?? session.messages.length}`, role: 'assistant', content: event.text ?? event.output ?? '' }] };
   if (event.type === 'tool_execution_start' || event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
-    const id = `tool-${event.toolCallId}`;
-    const index = session.messages.findIndex(m => m.id === id);
+    const provisionalId = `tool-${event.toolCallId}`;
+    const detached = event.type === 'tool_execution_update' && event.partialResult?.details?.async;
+    let index = session.messages.findIndex(message => message.id === provisionalId);
+    if (detached && index < 0) {
+      for (let cursor = session.messages.length - 1; cursor >= 0; cursor--) {
+        if (session.messages[cursor].toolCallId === event.toolCallId) { index = cursor; break; }
+      }
+    }
     const previous = session.messages[index];
+    const id = previous?.id ?? provisionalId;
     const result = event.result ?? event.partialResult;
-    const message: Message = { ...previous, id, role: 'toolResult', toolName: event.toolName ?? previous?.toolName, toolCallId: event.toolCallId, args: event.args ?? previous?.args, result: event.result ?? previous?.result, partialResult: event.partialResult ?? previous?.partialResult, details: result?.details ?? previous?.details, content: result?.content ?? previous?.content ?? '', isError: event.isError ?? previous?.isError, running: event.type !== 'tool_execution_end' };
+    const message: Message = { ...previous, id, role: 'toolResult', toolName: event.toolName ?? previous?.toolName, toolCallId: event.toolCallId, args: event.args ?? previous?.args, result: event.result ?? previous?.result, partialResult: event.partialResult ?? previous?.partialResult, details: result?.details ?? previous?.details, content: result?.content ?? previous?.content ?? '', isError: event.isError ?? previous?.isError, running: detached ? detached.state === 'running' : event.type !== 'tool_execution_end' };
     const messages = session.messages.slice();
     if (index >= 0) messages[index] = { ...messages[index], ...message };
     else messages.push(message);

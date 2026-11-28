@@ -15,6 +15,7 @@ export const optionalFeatures = {
 } as const;
 export const advancedFeatures = {
   swarm: { label: 'Swarm 多代理协作', enLabel: 'Swarm collaboration', hint: '建立协作目标，安排执行与验证成员，并通过公告板协调工作。', enHint: 'Set a shared goal, assign workers and verifiers, and coordinate through a message board.' },
+  debugMessages: { label: '开启调试消息显示', enLabel: 'Show debug messages', hint: '在对话中显示折叠的系统通知和内部消息。', enHint: 'Show system notices and internal messages as collapsed entries in the conversation.' },
 } as const;
 export function shortcutValue(id: keyof typeof shortcuts, custom?: Record<string, string>) { return custom?.[id] ?? shortcuts[id].value; }
 export function matchesShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>, value: string) {

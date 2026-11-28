@@ -131,7 +131,12 @@ fn set_preferences(root: &Path, patch: &Value) -> Result<Value, String> {
                     values.iter().all(|(key, value)| {
                         matches!(
                             key.as_str(),
-                            "reviews" | "browser" | "cards" | "externalSessions" | "swarm"
+                            "reviews"
+                                | "browser"
+                                | "cards"
+                                | "externalSessions"
+                                | "swarm"
+                                | "debugMessages"
                         ) && value.is_boolean()
                     })
                 }) => {}

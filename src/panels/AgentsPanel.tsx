@@ -28,8 +28,8 @@ function detailSubscription(id: string, onError: (error: unknown) => void): () =
   };
 }
 
-type Props = { session?: SessionView; language: Language; t: Copy; swarmEnabled?: boolean; onSessionUpdate?: SessionUpdater; focusAgentId?: string; onAgentFocused?: () => void };
-export default function AgentsPanel({ session, language, t, swarmEnabled = false, onSessionUpdate, focusAgentId, onAgentFocused }: Props) {
+type Props = { session?: SessionView; language: Language; t: Copy; swarmEnabled?: boolean; showDebugMessages?: boolean; onSessionUpdate?: SessionUpdater; focusAgentId?: string; onAgentFocused?: () => void };
+export default function AgentsPanel({ session, language, t, swarmEnabled = false, showDebugMessages, onSessionUpdate, focusAgentId, onAgentFocused }: Props) {
   const zh = language === 'zh';
   const [baseline, setBaseline] = useState<SubagentSnapshot[]>([]);
   const [selected, setSelected] = useState('');
@@ -132,9 +132,10 @@ export default function AgentsPanel({ session, language, t, swarmEnabled = false
   }
 
   const activeCount = agents.filter(item => !terminalAgent(item.status)).length;
-  return <div className={`agents-panel${swarmEnabled ? ' with-swarm' : ''}${nativeOpen ? ' native-open' : ''}`}>
-    {swarmEnabled && session && <SwarmPanel key={`${session.id}:${session.state.sessionId ?? ''}`} session={session} language={language} onSessionUpdate={onSessionUpdate} />}
-    <details className={`native-agents${swarmEnabled ? '' : ' standalone'}`} open={!swarmEnabled || nativeOpen} onToggle={event => { if (event.target === event.currentTarget) setNativeOpen(event.currentTarget.open); }}><summary hidden={!swarmEnabled}><ChevronRight size={13} />{zh ? 'OMP 子代理与通信' : 'OMP agents and messages'}<span>{agents.length}</span></summary><div className="native-agents-body"><div className="agents-heading"><h3><Users size={14} />{zh ? '子代理' : 'Subagents'}<span>{activeCount ? zh ? `${activeCount} 个运行中` : `${activeCount} active` : agents.length ? zh ? `${agents.length} 个已结束` : `${agents.length} finished` : ''}</span></h3>{live && <button className="icon-button" aria-label={zh ? '刷新子代理' : 'Refresh agents'} disabled={loading} onClick={() => void load()}><RefreshCw size={13} /></button>}</div>
+  const hasSwarm = swarmEnabled && !!session?.swarm?.title;
+  return <div className={`agents-panel${hasSwarm ? ' with-swarm' : ''}${nativeOpen ? ' native-open' : ''}`}>
+    {swarmEnabled && session && <SwarmPanel key={`${session.id}:${session.state.sessionId ?? ''}`} session={session} language={language} showDebugMessages={showDebugMessages} onSessionUpdate={onSessionUpdate} />}
+    <details className={`native-agents${hasSwarm ? '' : ' standalone'}`} open={!hasSwarm || nativeOpen} onToggle={event => { if (hasSwarm && event.target === event.currentTarget) setNativeOpen(event.currentTarget.open); }}><summary hidden={!hasSwarm}><ChevronRight size={13} />{zh ? 'OMP 子代理与通信' : 'OMP agents and messages'}<span>{agents.length}</span></summary><div className="native-agents-body"><div className="agents-heading"><h3><Users size={14} />{zh ? '子代理' : 'Subagents'}<span>{activeCount ? zh ? `${activeCount} 个运行中` : `${activeCount} active` : agents.length ? zh ? `${agents.length} 个已结束` : `${agents.length} finished` : ''}</span></h3>{live && <button className="icon-button" aria-label={zh ? '刷新子代理' : 'Refresh agents'} disabled={loading} onClick={() => void load()}><RefreshCw size={13} /></button>}</div>
     {error && <p className="agents-error" role="alert">{error}</p>}
     {notice && <p className="agents-notice" role="status">{notice}</p>}
     {selected ? <section className="agent-detail">
@@ -143,7 +144,7 @@ export default function AgentsPanel({ session, language, t, swarmEnabled = false
       {member && <div className="agent-meta"><span className={`agent-status ${member.status}`}>{agentStatus(member.status, zh)}</span><span>{member.id}</span>{member.progress?.resolvedModel && <span>{member.progress.resolvedModel}</span>}</div>}
       {member?.task && <p className="agent-assignment">{member.task}</p>}
       <div className="agent-transcript" aria-busy={reading}>
-        {renderedMessages.length ? <AgentTranscript messages={renderedMessages} t={t} zh={zh} active={canControl} /> : <p className="panel-empty">{reading ? t.loading : member ? zh ? '对话将在产生记录后显示。' : 'The transcript will appear as the agent works.' : zh ? '当前会话没有这个子代理的记录。' : 'This agent is not in the current session.'}</p>}
+        {renderedMessages.length ? <AgentTranscript messages={renderedMessages} t={t} zh={zh} active={canControl} showDebugMessages={showDebugMessages} /> : <p className="panel-empty">{reading ? t.loading : member ? zh ? '对话将在产生记录后显示。' : 'The transcript will appear as the agent works.' : zh ? '当前会话没有这个子代理的记录。' : 'This agent is not in the current session.'}</p>}
       </div>
       {canControl && <form className="agent-steer" onSubmit={event => { event.preventDefault(); void control('steer_subagent'); }}><label htmlFor="agent-steer-message">{zh ? '补充指令' : 'Send an instruction'}</label><textarea id="agent-steer-message" rows={2} value={steer} disabled={busy} onChange={event => setSteer(event.target.value)} placeholder={zh ? '在下一步骤补充要求…' : 'Add guidance for the next step…'} /><div><button className="quiet-button" type="button" disabled={busy} onClick={() => void control('cancel_subagent')}><Square size={12} />{zh ? '停止子代理' : 'Stop agent'}</button><button className="secondary-button" disabled={busy || !steer.trim()}><ArrowUp size={13} />{busy ? t.loading : zh ? '发送' : 'Send'}</button></div></form>}
     </section> : loading && !agents.length ? <p className="panel-empty">{t.loading}</p> : agents.length ? <div className="agents-list">{agents.map(agent => <AgentRow key={`${agent.id}:${agent.parentToolCallId ?? ''}`} agent={agent} zh={zh} onOpen={() => setSelected(agent.id)} />)}</div> : <p className="panel-empty">{zh ? '子代理开始工作后，进度会显示在这里。' : 'Subagent progress will appear here when work starts.'}</p>}

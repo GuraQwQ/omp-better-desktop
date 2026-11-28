@@ -15,6 +15,7 @@ const confirmedState: Record<string, string[]> = {
   prompt_result: ['isStreaming', 'isSettled', 'activity', 'desktopRunStartedAt'],
   auto_compaction_end: ['activity'], auto_retry_end: ['activity'],
   queue_update: ['queuedMessages'], available_commands_update: ['availableCommands'], todo_auto_clear: ['todoPhases'],
+  thinking_level_changed: ['thinkingLevel', 'configuredThinkingLevel'],
 };
 
 export class SessionLifecycle {

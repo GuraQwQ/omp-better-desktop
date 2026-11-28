@@ -24,3 +24,8 @@ export function displayUserPrompt(message: string) {
   const response = readQuestionResponse({ id: '', role: 'user', content: text });
   return response ? questionResponseText(response) : text;
 }
+export function isLegacyGenUIRepair(message: string) {
+  const text = displayUserPrompt(message);
+  const open = /^请修复生成式界面 ([^\s]+-genui-\d+)，保留用户当前输入和已有功能。/.exec(text);
+  return !!open && text.includes(`omp-genui-target: ${open[1]}`) && /omp-genui-base: \d+-[a-f0-9]+/.test(text) && text.includes('\n当前源码：\n');
+}

@@ -38,6 +38,8 @@
 .tool-file-heading > .tool-submitted-label { margin-left: auto; flex-shrink: 0; }
 .tool-result-body > .tool-command-row:first-child, .tool-result-body > .tool-file-heading:first-child, .tool-file-change:first-child > .tool-file-heading { border-top: 0; }
 .tool-write-status { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line-soft); color: var(--secondary); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+.tool-mcp-markdown { padding: 0 12px; max-height: 360px; overflow: auto; overflow-wrap: anywhere; }
+.tool-eval-events { margin: 0; padding: 8px 12px 8px 30px; max-height: 160px; overflow: auto; color: var(--secondary); font-size: 12px; overflow-wrap: anywhere; }
 .tool-structured.is-error .tool-write-status { color: var(--danger); }
 .tool-result .tool-preview { margin: 0; padding: 8px 0; border-radius: 0; max-height: 320px; overflow: auto; white-space: pre; line-height: 1.65; font-size: 12px; }
 .tool-preview > code { display: block; min-width: max-content; }

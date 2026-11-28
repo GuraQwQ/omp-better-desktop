@@ -1,4 +1,5 @@
 import type { Json, Message } from './types';
+import { isSessionNotice } from './transcript-items';
 
 export function editableEntry(tree: { entries: Json[]; leafId: string | null }, entryId: string) {
   const entries = new Map(tree.entries.map(entry => [entry.id, entry]));
@@ -26,7 +27,7 @@ export function retryableMessage(message?: Message) {
 export function retryMessageIndex(messages: Message[]) {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.role === 'toolResult' && message.details?.__synthetic === true || message.role === 'custom' && message.customType === 'eval-state-context') continue;
+    if (isSessionNotice(message) || message.role === 'toolResult' && message.details?.__synthetic === true) continue;
     return retryableMessage(message) ? index : -1;
   }
   return -1;

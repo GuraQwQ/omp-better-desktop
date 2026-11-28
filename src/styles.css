@@ -175,7 +175,7 @@ kbd { font-size: 12px; color: var(--muted); }
 .queued-messages { margin-bottom: 7px; padding: 0 5px; }
 .queued-messages > div { font-size: 12px; color: var(--secondary); display: flex; gap: 8px; align-items: center; }
 .queued-messages span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.transcript { flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; min-height: 0; padding: 26px 28px 30px; }
+.transcript { flex: 1; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; min-height: 0; padding: 26px 28px 30px; }
 .transcript-content { max-width: 790px; margin: auto; }
 .message { padding: 6px 0 25px; }
 .message.message-activity { padding-bottom: 8px; }
@@ -184,7 +184,10 @@ kbd { font-size: 12px; color: var(--muted); }
 .message-user { max-width: 94%; margin-left: auto; }
 .message-user .message-label, .message-user .message-actions { justify-content: flex-end; }
 .message-user .message-body { background: var(--user-message); border-radius: var(--radius-surface); padding: 12px 16px; }
-.message-notice .message-body { padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); color: var(--secondary); font-size: 13px; }
+.message-notice { color: var(--secondary); font-size: 13px; }
+.message-notice summary { display: flex; align-items: center; gap: 6px; }
+.message-notice details[open] > summary > svg { transform: rotate(90deg); }
+.message-notice pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-body { font-size: var(--text-body); line-height: 1.8; overflow-wrap: anywhere; }
 .message-body p:last-child { margin-bottom: 0; }
 .message-body p { margin: 0 0 12px; }

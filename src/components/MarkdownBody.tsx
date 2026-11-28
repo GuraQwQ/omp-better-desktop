@@ -17,15 +17,15 @@ function CodeBlock({ t, children, ...props }: ComponentPropsWithoutRef<'pre'> & 
 }
 
 // 独立成块以便按需加载：react-markdown 与 remark-gfm 不进入主包。
-export default function MarkdownBody({ text, t, live = false, sourceDirectory }: { text: string; t: Copy; live?: boolean; sourceDirectory?: string }) {
+export default function MarkdownBody({ text, t, live = false, sourceDirectory, inlineImages = true }: { text: string; t: Copy; live?: boolean; sourceDirectory?: string; inlineImages?: boolean }) {
   const previous = useRef(text);
   const from = previous.current.length;
   const reveal = live && text.startsWith(previous.current) && from < text.length && document.documentElement.dataset.motion === 'rich' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   useLayoutEffect(() => { previous.current = text; }, [text]);
   const components = useMemo(() => ({
     a: ({ node: _node, ...props }: WithNode<'a'>) => <TargetLink {...props} target="_blank" rel="noreferrer" />,
-    img: ({ node: _node, ...props }: WithNode<'img'>) => <ZoomableImage {...props} />,
+    img: ({ node: _node, ...props }: WithNode<'img'>) => inlineImages ? <ZoomableImage {...props} /> : props.src ? <TargetLink href={props.src}>{props.alt || props.src}</TargetLink> : props.alt,
     pre: ({ node: _node, ...props }: WithNode<'pre'>) => <CodeBlock t={t} {...props} />,
-  }), [t]);
+  }), [t, inlineImages]);
   return <LinkSource directory={sourceDirectory}><ReactMarkdown urlTransform={(url, key) => key === 'src' ? safeGenUIUrl(url, true) ?? defaultUrlTransform(url) : key === 'href' && /^(?:file:|[a-z]:[\\/])/i.test(url) ? url : defaultUrlTransform(url)} remarkPlugins={reveal ? [remarkGfm, () => tree => revealStreamText(tree, from, text)] : [remarkGfm]} components={components}>{text}</ReactMarkdown></LinkSource>;
 }

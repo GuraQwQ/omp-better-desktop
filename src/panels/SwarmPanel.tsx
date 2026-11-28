@@ -10,11 +10,12 @@ import SwarmGraph from './SwarmGraph';
 import SwarmMembers from './SwarmMembers';
 
 type SwarmTab = 'board' | 'members' | 'graph';
-export default function SwarmPanel({ session, language, onSessionUpdate }: { session: SessionView; language: Language; onSessionUpdate?: SessionUpdater }) {
+export default function SwarmPanel({ session, language, showDebugMessages, onSessionUpdate }: { session: SessionView; language: Language; showDebugMessages?: boolean; onSessionUpdate?: SessionUpdater }) {
   const zh = language === 'zh', tabId = useId();
   const [snapshot, setSnapshot] = useState<SwarmSnapshot | undefined>(session.swarm), [tab, setTab] = useState<SwarmTab>('board');
   const [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [title, setTitle] = useState(''), [task, setTask] = useState(''), [adding, setAdding] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [recipient, setRecipient] = useState(''), [text, setText] = useState(''), [boardMember, setBoardMember] = useState('');
   const [boardSequence, setBoardSequence] = useState<number>();
   const [delivery, setDelivery] = useState('note');
@@ -41,6 +42,7 @@ export default function SwarmPanel({ session, language, onSessionUpdate }: { ses
     requestAnimationFrame(() => composer.current?.focus());
   }
   const initialized = !!current?.title, blocked = current?.members.filter(member => member.status === 'blocked').length ?? 0;
+  if (!initialized && !creating) return live ? <button type="button" className="quiet-button swarm-launcher" onClick={() => setCreating(true)}>{zh ? '建立 Swarm 协作' : 'Create Swarm collaboration'}</button> : null;
   const state = !current?.enabled ? 'paused' : blocked ? 'blocked' : 'live';
   const tabs: { id: SwarmTab; label: string; count?: number }[] = [{ id: 'board', label: zh ? '看板' : 'Board', count: current?.messages.length ?? 0 }, { id: 'members', label: zh ? '成员' : 'Members', count: current?.members.length ?? 0 }, { id: 'graph', label: zh ? '关系图' : 'Graph' }];
   return <section className={`swarm-panel swarm-tab-${tab}${initialized ? ' is-initialized' : ''}`}>
@@ -53,7 +55,7 @@ export default function SwarmPanel({ session, language, onSessionUpdate }: { ses
       <div role="tabpanel" id={`${tabId}-board`} aria-labelledby={`${tabId}-board-tab`} hidden={tab !== 'board'}><SwarmBoard posts={current.messages} memberNames={current.members.map(member => member.name)} zh={zh} memberFilter={boardMember} onMemberFilter={setBoardMember} onReply={reply} active={tab === 'board'} directory={session.cwd} sequence={boardSequence} onSequenceLocated={() => setBoardSequence(undefined)} />
         {live && <form className="swarm-form swarm-post" onSubmit={async event => { event.preventDefault(); const args = { text: text.trim(), delivery, ...(recipient ? { recipients: [recipient] } : {}) }; if (await control('post', args)) setText(''); }}><div className="swarm-compose-heading"><label>{zh ? '发送给' : 'To'}<Select label={zh ? '消息接收者' : 'Message recipient'} value={recipient} onChange={setRecipient} disabled={!!busy} options={[{ value: '', label: zh ? '按 @提及' : 'Use @mentions' }, { value: 'coordinator', label: zh ? '协调者' : 'Coordinator' }, ...current.members.filter(member => member.role !== 'coordinator').map(member => ({ value: member.name, label: member.name })), { value: 'all', label: zh ? '全部成员' : 'All members' }]} /></label><span>{zh ? '可使用 @成员 和 #序号' : 'Use @member and #sequence'}</span></div><div className="swarm-compose-mode"><button type="button" aria-pressed={delivery === 'note'} disabled={!!busy} onClick={() => setDelivery('note')}>{zh ? '留言' : 'Note'}</button><button type="button" aria-pressed={delivery === 'nudge'} disabled={!!busy} onClick={() => setDelivery('nudge')}>{zh ? '提醒 / 纠偏' : 'Nudge / steer'}</button><span>{delivery === 'note' ? zh ? '仅记录' : 'Record only' : zh ? '在安全边界处理' : 'Handled at a safe boundary'}</span></div><textarea aria-label={zh ? '发布消息' : 'Post a message'} ref={composer} value={text} rows={2} disabled={!!busy} onChange={event => setText(event.target.value)} placeholder={zh ? '发布更新、讨论或补充指令…' : 'Post an update, discuss, or add guidance…'} /><button className="secondary-button" disabled={!!busy || !text.trim()}><ArrowUp size={13} />{busy === 'post' ? zh ? '发送中…' : 'Sending…' : zh ? '发布消息' : 'Post message'}</button></form>}
       </div>
-      <div role="tabpanel" id={`${tabId}-members`} aria-labelledby={`${tabId}-members-tab`} hidden={tab !== 'members'}><SwarmMembers snapshot={current} session={session} language={language} busy={busy} adding={adding} onAdding={setAdding} control={control} onReply={reply} onError={setError} active={tab === 'members'} /></div>
+      <div role="tabpanel" id={`${tabId}-members`} aria-labelledby={`${tabId}-members-tab`} hidden={tab !== 'members'}><SwarmMembers snapshot={current} session={session} language={language} busy={busy} adding={adding} onAdding={setAdding} control={control} onReply={reply} onError={setError} active={tab === 'members'} showDebugMessages={showDebugMessages} /></div>
       <div role="tabpanel" id={`${tabId}-graph`} aria-labelledby={`${tabId}-graph-tab`} hidden={tab !== 'graph'}><SwarmGraph key={session.state.sessionId ?? session.id} snapshot={current} zh={zh} directory={session.cwd} onSequence={sequence => { setBoardSequence(sequence); setTab('board'); }} onBoard={member => { setBoardMember(member); setTab('board'); }} /></div>
     </>}
   </section>;

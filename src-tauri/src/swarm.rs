@@ -106,7 +106,7 @@ impl Control {
         self.state.lock().unwrap().replies.insert(id.clone(), None);
         let result = (|| {
             let message = format!(
-                "/desktop-swarm {}",
+                "/swarm --desktop-control {}",
                 json!({"requestId":id,"action":action,"args":args})
             );
             let response = send(json!({"type":"prompt","message":message}))?;

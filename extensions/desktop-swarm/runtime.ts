@@ -53,7 +53,7 @@ export class Runtime {
     return new Runtime(api, context, store, id);
   }
 
-  get enabled() { return this.store.snapshot().enabled && !this.closing; }
+  get enabled() { const value = this.store.snapshot(); return value.enabled && !!value.title && !this.closing; }
   snapshot() { return { ...this.store.snapshot(), rootSessionId: this.rootSessionId }; }
   publish(requestId?: string, error?: string) {
     this.context.ui.setStatus(STATUS_KEY, JSON.stringify({ ...(requestId ? { requestId } : {}), rootSessionId: this.rootSessionId, snapshot: this.snapshot(), ...(error ? { error } : {}) }));

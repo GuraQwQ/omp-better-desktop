@@ -108,7 +108,7 @@ fn control_swarm(
     if !commands["commands"].as_array().is_some_and(|commands| {
         commands
             .iter()
-            .any(|command| command["name"] == "desktop-swarm")
+            .any(|command| command["name"] == "swarm" && command["source"] == "extension")
     }) {
         return Err("协作扩展尚未加载，请重新连接会话。".into());
     }

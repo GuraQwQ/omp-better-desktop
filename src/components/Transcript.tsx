@@ -25,6 +25,7 @@ import SideQuestionMarkers from './SideQuestionMarkers';
 import ZoomableImage from './ZoomableImage';
 import ToolReferenceMenu from './ToolReferenceMenu';
 import QuestionResponse from './QuestionResponse';
+import DebugMessage from './DebugMessage';
 import { readQuestionResponse } from '../lib/question-response';
 
 const RichMessage = lazy(() => import('./RichMessage'));
@@ -34,6 +35,7 @@ type Activity = { kind: 'compaction' | 'retry'; since: number; attempt?: number;
 type Row = TranscriptItem | { kind: 'working'; id: string };
 const SHOW_ELAPSED_MS = 5_000;
 const SLOW_HINT_MS = 30_000;
+const FOLLOW_DISTANCE = 220;
 const elapsedText = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 // 切换会话会卸载列表；记下读到的行和行内偏移，回来时还原。只存在内存里，重启后回到底部。
 // ponytail: 每个会话一条且不设上限，会话多到成千上万时再换成 LRU。
@@ -72,6 +74,7 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
   const text = message.role === 'user' ? displayUserPrompt(messageText(message)) : messageText(message);
   const stopped = isStoppedMessage(message);
   const notice = isSessionNotice(message);
+  if (notice) return <DebugMessage message={message} t={t} />;
   const response = readQuestionResponse(message);
   const activityOnly = message.role === 'assistant' && !stopped && !message.errorMessage && Array.isArray(message.content) && message.content.length > 0 && message.content.every(block => block?.type === 'thinking' || block?.type === 'toolCall');
   const rich = genui?.configuration.enabled && message.role === 'assistant';
@@ -79,9 +82,8 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
     const prompt = message.role === 'user' ? parseReferencedPrompt(displayUserPrompt(value)) : { body: value, references: [] };
     return <div key={key} className="message-reference-text"><ReferenceCards references={prompt.references} /><div data-reference-kind="text">{rich ? <Suspense fallback={<Markdown text={value} t={t} live={live} />}><RichMessage text={value} id={key === undefined ? message.id : `${message.id}-${key}`} {...genui!} isStreaming={live} repairs={repairs} /></Suspense> : <Markdown text={prompt.body} t={t} live={live && message.role === 'assistant'} />}</div></div>;
   };
-  return <article data-message-id={message.id} className={`message message-${message.role}${notice ? ' message-notice' : ''}${activityOnly ? ' message-activity' : ''}${live ? ' is-streaming' : ''}`}>
+  return <article data-message-id={message.id} className={`message message-${message.role}${activityOnly ? ' message-activity' : ''}${live ? ' is-streaming' : ''}`}>
     {message.role === 'user' && <div className="message-label">{t.you}</div>}
-    {notice && <div className="message-label">{t.sessionNotice}</div>}
     <div className="message-body" data-reference-message-id={message.id}>{response ? <QuestionResponse record={response} t={t} /> : typeof message.content === 'string' ? renderText(message.content) : message.content?.filter(Boolean).map((block, i, blocks) => {
       if (block.type === 'thinking' || block.type === 'toolCall') return <CollapsedBlock block={block} t={t} active={active} stopped={stopped} live={live && block.type === 'thinking' && i === blocks.length - 1} onReference={onReference ? () => onReference(message, block) : undefined} key={block.id ?? i} />;
       if (block.type === 'image') return block.data ? <ZoomableImage className="message-image" key={i} src={`data:${block.mimeType};base64,${block.data}`} alt={t.addImage} /> : null;
@@ -92,19 +94,19 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
   </article>;
 });
 
-export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true, messages: source, t, busy, activity, runStartedAt, loadEarlier, loadLater, loadingEarlier = false, onEdit, onRetry, actionsDisabled = false, genui, targetMessageId, onSelection, referenceSource = {}, onReference, sideQuestionThreads, onSideQuestionThread }: { restoreKey: string; pinNonce?: number; showTurns?: boolean; messages: Message[]; t: CopyText; busy: boolean; activity?: Activity; runStartedAt?: number; loadEarlier?: () => void; loadLater?: () => void; loadingEarlier?: boolean; onEdit?: (message: Message) => void; onRetry?: () => void; actionsDisabled?: boolean; genui?: GenUIContext; targetMessageId?: string; onSelection?: (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => void; referenceSource?: ReferenceSource; onReference?: (references: ConversationReference[]) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
+export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true, showDebugMessages = false, messages: source, t, busy, activity, runStartedAt, loadEarlier, loadLater, loadingEarlier = false, onEdit, onRetry, actionsDisabled = false, genui, targetMessageId, onSelection, referenceSource = {}, onReference, sideQuestionThreads, onSideQuestionThread }: { restoreKey: string; pinNonce?: number; showTurns?: boolean; showDebugMessages?: boolean; messages: Message[]; t: CopyText; busy: boolean; activity?: Activity; runStartedAt?: number; loadEarlier?: () => void; loadLater?: () => void; loadingEarlier?: boolean; onEdit?: (message: Message) => void; onRetry?: () => void; actionsDisabled?: boolean; genui?: GenUIContext; targetMessageId?: string; onSelection?: (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => void; referenceSource?: ReferenceSource; onReference?: (references: ConversationReference[]) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
   const [selection, setSelection] = useState<{ text: string; x: number; y: number; context: SelectionContext } | null>(null);
   const selectionToolbar = useRef<HTMLDivElement>(null);
   const [selectionPosition, setSelectionPosition] = useState({ left: 0, top: 0 });
   const repairs = useMemo(() => genui?.configuration.enabled ? collectGenUIRepairs(source.filter(message => message.role === 'assistant').map(messageText)) : {}, [source, genui?.configuration.enabled]);
-  const items = useMemo(() => projectTranscript(source), [source]);
+  const items = useMemo(() => projectTranscript(source, showDebugMessages, busy), [source, showDebugMessages, busy]);
   const working = busy || !!activity;
   // 等待指示作为虚拟列表的最后一行，贴底时它出现和消失都由列表统一跟随。
   const rows = useMemo<Row[]>(() => working ? [...items, { kind: 'working', id: 'working' }] : items, [items, working]);
   const retryId = source[retryMessageIndex(source)]?.id;
   const liveId = busy ? source.at(-1)?.id : undefined;
   // 轮次号：每条用户消息开启新的一轮，其后的回复属于同一轮；更早的历史还没加载时序号不可靠，所以那时不显示。
-  const turns = useMemo(() => { const map = new Map<string, number>(); let count = 0; for (const message of source) { if (message.role === 'user') count++; if (count) map.set(message.id, count); } return map; }, [source]);
+  const turns = useMemo(() => { const map = new Map<string, number>(); let count = 0; for (const message of source) { if (message.role === 'user' && !isSessionNotice(message)) count++; if (count) map.set(message.id, count); } return map; }, [source]);
   const questionMap = useMemo(() => {
     const map = new Map<string, SideQuestionThreadSummary[]>();
     for (const thread of sideQuestionThreads ?? []) {
@@ -134,18 +136,22 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
   }, [source]);
   const referenceTool = (message: Message, kind: 'tool-call' | 'tool-result') => {
     if (kind === 'tool-result') { referenceMessage(message); return; }
+    if (message.toolDraft) {
+      const original = source.find(value => value.id === message.id);
+      const block = Array.isArray(original?.content) ? original.content.find(value => value?.type === 'toolCall' && value.id === message.toolCallId) : undefined;
+      if (original && block) { referenceMessage(original, block); return; }
+    }
     const owner = toolCalls.get(message.id);
     if (owner) { referenceMessage(owner.message, owner.block); return; }
     onReference?.([createToolCallReference(referenceSource, message, undefined, loadEarlier ? undefined : turns.get(message.id))]);
   };
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [following, setFollowing] = useState(true);
   const [showJump, setShowJump] = useState(false);
   const followingRef = useRef(true);
   const interruptedTop = useRef(0);
-  const resumeIntent = useRef(false);
-  // 暂停时用负阈值关闭追加和增高贴底，同时保留虚拟列表的历史插入锚定。
-  const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: i => rows[i].kind === 'tools' ? 52 : rows[i].kind === 'working' ? 44 : 140, overscan: 5, getItemKey: i => rows[i].id, anchorTo: 'end', followOnAppend: following, scrollEndThreshold: following ? 40 : -1 });
+  const resumeIntent = useRef<'down' | 'movement' | null>(null);
+  // 虚拟列表锚定历史行，贴底由对话统一处理。运行指示固定在末行，不能用末行键判断有无新工具。
+  const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: i => rows[i].kind === 'tools' ? 52 : rows[i].kind === 'working' ? 44 : 140, overscan: 5, getItemKey: i => rows[i].id, anchorTo: 'end', scrollEndThreshold: -1 });
   const readSelection = (event: React.PointerEvent<HTMLDivElement> | React.KeyboardEvent<HTMLDivElement>) => {
     if ('key' in event && event.key === 'Escape') { setSelection(null); return; }
     const value = window.getSelection(); const root = scrollRef.current;
@@ -164,30 +170,33 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
     document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape); window.addEventListener('resize', dismiss);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); window.removeEventListener('resize', dismiss); };
   }, [selection]);
-  useLayoutEffect(() => { if (!targetMessageId) return; const index = rows.findIndex(row => row.kind === 'message' && row.message.id === targetMessageId); if (index < 0) return; stopFollowing(); virtualizer.scrollToIndex(index, { align: 'center' }); const timer = setTimeout(() => virtualizer.scrollToIndex(index, { align: 'center' }), 100); return () => clearTimeout(timer); }, [targetMessageId, rows.length]);
   const stopFollowing = () => {
     interruptedTop.current = scrollRef.current?.scrollTop ?? 0;
-    resumeIntent.current = false;
-    followingRef.current = false; setFollowing(false);
+    resumeIntent.current = null;
+    followingRef.current = false;
     virtualizer.cancelScroll();
-    virtualizer.setOptions({ ...virtualizer.options, followOnAppend: false, scrollEndThreshold: -1 });
   };
   const jumpLatest = () => {
-    followingRef.current = true; setFollowing(true); setShowJump(false);
-    virtualizer.setOptions({ ...virtualizer.options, followOnAppend: true, scrollEndThreshold: 40 });
+    followingRef.current = true;
+    resumeIntent.current = null;
+    setShowJump(false);
     positions.set(restoreKey, null);
     virtualizer.scrollToEnd();
   };
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
-    const update = () => setShowJump(element.scrollHeight - element.scrollTop - element.clientHeight > 120);
+    const update = () => {
+      const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+      if (followingRef.current && distance > 1) virtualizer.scrollToEnd();
+      else setShowJump(distance > 120);
+    };
     const observer = new ResizeObserver(update);
     observer.observe(element);
     if (element.firstElementChild) observer.observe(element.firstElementChild);
     update();
     return () => observer.disconnect();
-  }, []);
+  }, [virtualizer]);
   useLayoutEffect(() => {
     const saved = positions.get(restoreKey);
     const index = saved ? rows.findIndex(row => row.id === saved.id) : -1;
@@ -196,23 +205,46 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
     else virtualizer.scrollToEnd();
     return stop;
   }, []);
+  const matchedTarget = useRef('');
+  useLayoutEffect(() => {
+    if (!targetMessageId) { matchedTarget.current = ''; return; }
+    if (matchedTarget.current === targetMessageId) return;
+    const index = rows.findIndex(row => row.kind === 'message' && row.message.id === targetMessageId);
+    if (index < 0) return;
+    matchedTarget.current = targetMessageId;
+    stopFollowing();
+    virtualizer.scrollToIndex(index, { align: 'center' });
+  }, [targetMessageId, rows, virtualizer]);
+  useLayoutEffect(() => {
+    if (followingRef.current) virtualizer.scrollToEnd();
+  }, [rows, virtualizer]);
   // 发送消息时即使正在往上读，也回到最新位置看回复。
   const lastPin = useRef(pinNonce);
   useLayoutEffect(() => { if (lastPin.current === pinNonce) return; lastPin.current = pinNonce; jumpLatest(); }, [pinNonce, virtualizer]);
   return <div className="transcript-frame">
     <div className="transcript" ref={scrollRef} tabIndex={0} onPointerUp={readSelection} onKeyUp={readSelection}
-      onWheel={event => { stopFollowing(); resumeIntent.current = event.deltaY > 0; }}
-      onTouchStart={() => { stopFollowing(); resumeIntent.current = true; }}
-      onPointerDown={event => { const element = event.currentTarget; const box = element.getBoundingClientRect(); if (event.target === element && (event.clientX <= box.left + element.clientLeft || event.clientX >= box.left + element.clientLeft + element.clientWidth)) { stopFollowing(); resumeIntent.current = true; } }}
-      onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input, textarea, select, button, summary, [contenteditable="true"]')) { stopFollowing(); resumeIntent.current = ['ArrowDown', 'PageDown', 'End'].includes(event.key) || (event.key === ' ' && !event.shiftKey); } }}
+      onWheel={event => {
+        for (let target = event.target instanceof Element ? event.target : null; target && target !== event.currentTarget; target = target.parentElement) {
+          if (/^(auto|scroll)$/.test(getComputedStyle(target).overflowY)
+            && (event.deltaY < 0 ? target.scrollTop > 0 : target.scrollTop + target.clientHeight + 1 < target.scrollHeight)) return;
+        }
+        if (event.deltaY < 0) stopFollowing();
+        else if (event.deltaY > 0 && !followingRef.current) {
+          const element = event.currentTarget;
+          if (element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_DISTANCE) { jumpLatest(); return; }
+          resumeIntent.current = 'down';
+        }
+      }}
+      onTouchStart={() => { stopFollowing(); resumeIntent.current = 'movement'; }}
+      onPointerDown={event => { const element = event.currentTarget; const box = element.getBoundingClientRect(); if (event.target === element && (event.clientX <= box.left + element.clientLeft || event.clientX >= box.left + element.clientLeft + element.clientWidth)) { stopFollowing(); resumeIntent.current = 'movement'; } }}
+      onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input, textarea, select, button, summary, [contenteditable="true"]')) { stopFollowing(); if (['ArrowDown', 'PageDown', 'End'].includes(event.key) || (event.key === ' ' && !event.shiftKey)) resumeIntent.current = 'down'; } }}
       onScroll={event => {
       if (selection) setSelection(null);
       const el = event.currentTarget;
       const distance = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
       setShowJump(distance > 120);
-      if (followingRef.current && distance > 40) { followingRef.current = false; setFollowing(false); }
-      if (!followingRef.current && resumeIntent.current && distance <= 1 && el.scrollTop > interruptedTop.current + 1) { followingRef.current = true; resumeIntent.current = false; setFollowing(true); }
-      if (distance <= 40 && followingRef.current) { positions.set(restoreKey, null); return; }
+      if (!followingRef.current && distance <= FOLLOW_DISTANCE && (resumeIntent.current === 'down' || resumeIntent.current === 'movement' && el.scrollTop > interruptedTop.current + 1)) { jumpLatest(); return; }
+      if (followingRef.current) { positions.set(restoreKey, null); return; }
       const top = el.getBoundingClientRect().top;
       for (const node of el.querySelectorAll<HTMLElement>('[data-index]')) {
         const row = rows[Number(node.dataset.index)];
