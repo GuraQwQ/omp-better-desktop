@@ -329,6 +329,12 @@ fn strip_desktop_markers(text: &str) -> String {
     {
         current = rest;
     }
+    if let Some((_, rest)) = current
+        .strip_prefix("[omp-desktop-genui-iterate]\n")
+        .and_then(|value| value.split_once("\n[/omp-desktop-genui-iterate]\n\n"))
+    {
+        current = rest;
+    }
     if let Some(body) = current.strip_suffix("\n[/omp-desktop-genui-action]")
         && let Some((head, payload)) = body.rsplit_once("\n\n[omp-desktop-genui-action]\n")
         && serde_json::from_str::<Value>(payload).is_ok()
@@ -342,7 +348,9 @@ fn strip_desktop_markers(text: &str) -> String {
                 .strip_prefix("[omp-desktop-media] ")
                 .and_then(|value| serde_json::from_str::<Value>(value).ok())
                 .is_some_and(|value| {
-                    value["key"].as_str().is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+                    value["key"]
+                        .as_str()
+                        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
                         && value["images"].is_array()
                         && value["videos"].is_array()
                 })

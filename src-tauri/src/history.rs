@@ -220,7 +220,10 @@ fn index(path: &Path) -> Result<Arc<SessionIndex>, String> {
         .filter(|&row| {
             rows[row]["type"] == "message"
                 || rows[row]["type"] == "custom_message"
-                    && matches!(rows[row]["customType"].as_str(), Some("desktop-swarm-launch" | "desktop-swarm-delivery" | "skill-prompt"))
+                    && matches!(
+                        rows[row]["customType"].as_str(),
+                        Some("desktop-swarm-launch" | "desktop-swarm-delivery" | "skill-prompt")
+                    )
         })
         .collect();
     let stats = session_stats(path, &rows, &branch);
@@ -433,10 +436,19 @@ pub fn visit_messages(
     Ok(())
 }
 
-pub fn media_image(root: &Path, path: &Path, entry: &str, block: usize) -> Result<Option<String>, String> {
+pub fn media_image(
+    root: &Path,
+    path: &Path,
+    entry: &str,
+    block: usize,
+) -> Result<Option<String>, String> {
     let path = session_path(root, path)?;
     let index = index(&path)?;
-    Ok(index.messages.iter().map(|&position| &index.rows[position]).find(|row| row["id"] == entry)
+    Ok(index
+        .messages
+        .iter()
+        .map(|&position| &index.rows[position])
+        .find(|row| row["id"] == entry)
         .and_then(|row| {
             let content = if row["customType"] == "skill-prompt" && row["attribution"] == "user" {
                 &row["content"]
@@ -446,7 +458,10 @@ pub fn media_image(root: &Path, path: &Path, entry: &str, block: usize) -> Resul
                 return None;
             };
             let image = content.as_array()?.get(block)?;
-            (image["type"] == "image").then(|| image["data"].as_str()).flatten().map(str::to_owned)
+            (image["type"] == "image")
+                .then(|| image["data"].as_str())
+                .flatten()
+                .map(str::to_owned)
         }))
 }
 

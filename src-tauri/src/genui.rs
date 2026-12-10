@@ -4,7 +4,8 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
+    process::Command,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -213,6 +214,235 @@ fn read(connection: &Connection, id: &str) -> Result<Option<Value>, String> {
         .transpose()
 }
 
+fn safe_relative(value: &str) -> Result<PathBuf, String> {
+    let trimmed = value.trim().replace('\\', "/");
+    let path = Path::new(&trimmed);
+    if trimmed.is_empty()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err("请选择工作区内的相对路径。".into());
+    }
+    Ok(path.to_path_buf())
+}
+
+fn resolve_workspace_write_target(cwd: &Path, relative: &str) -> Result<PathBuf, String> {
+    let base = cwd.canonicalize().map_err(|error| error.to_string())?;
+    let rel = safe_relative(relative)?;
+    let target = base.join(&rel);
+    if target.exists() {
+        let canonical = target.canonicalize().map_err(|error| error.to_string())?;
+        if !canonical.starts_with(&base) || canonical.is_dir() {
+            return Err("请选择工作区内的文件路径。".into());
+        }
+        return Ok(canonical);
+    }
+    let mut ancestor = target.parent().ok_or("文件路径无效。")?;
+    while !ancestor.exists() {
+        ancestor = ancestor.parent().ok_or("文件路径无效。")?;
+    }
+    let canonical_ancestor = ancestor.canonicalize().map_err(|error| error.to_string())?;
+    if !canonical_ancestor.starts_with(&base) {
+        return Err("请选择工作区内的文件路径。".into());
+    }
+    let tail = target
+        .strip_prefix(ancestor)
+        .map_err(|error| error.to_string())?;
+    Ok(canonical_ancestor.join(tail))
+}
+
+fn workspace_tree(cwd: &Path, args: &Value) -> Result<Value, String> {
+    let base = cwd.canonicalize().map_err(|error| error.to_string())?;
+    let sub = args["path"].as_str().unwrap_or("").trim();
+    let dir = if sub.is_empty() || sub == "." {
+        base.clone()
+    } else {
+        let joined = base
+            .join(safe_relative(sub)?)
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if !joined.starts_with(&base) || !joined.is_dir() {
+            return Err("请选择工作区内的目录。".into());
+        }
+        joined
+    };
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let read_dir = fs::read_dir(&dir).map_err(|error| error.to_string())?;
+    for entry in read_dir {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let is_dir = file_type.is_dir();
+        if !is_dir && !file_type.is_file() {
+            continue;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(&base)
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| name.clone());
+        let size = if is_dir {
+            0
+        } else {
+            entry.metadata().map(|meta| meta.len()).unwrap_or(0)
+        };
+        entries.push((is_dir, name, rel, size));
+    }
+    entries.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+    });
+    if entries.len() > 500 {
+        entries.truncate(500);
+        truncated = true;
+    }
+    let items: Vec<Value> = entries
+        .into_iter()
+        .map(|(is_dir, name, path, size)| {
+            json!({
+                "name": name,
+                "path": path,
+                "kind": if is_dir { "dir" } else { "file" },
+                "size": size
+            })
+        })
+        .collect();
+    let current = dir
+        .strip_prefix(&base)
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    Ok(json!({"path": current, "items": items, "truncated": truncated}))
+}
+
+fn workspace_status(cwd: &Path) -> Result<Value, String> {
+    let mut status = crate::workspace_tools::execute(cwd, &json!({"type":"git.status"}))?;
+    let branch = crate::platform::hidden(
+        Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .env("LC_ALL", "C")
+            .current_dir(cwd),
+    )
+    .output()
+    .ok()
+    .filter(|output| output.status.success())
+    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    .filter(|name| !name.is_empty());
+    status["branch"] = json!(branch);
+    Ok(status)
+}
+
+fn write_workspace_file(cwd: &Path, request: &Value, config: &Value) -> Result<Value, String> {
+    if config["features"]["hostCalls"].as_bool() == Some(false) {
+        return Err("宿主能力已关闭。".into());
+    }
+    let allowed = config["capabilities"].as_array().is_some_and(|names| {
+        names
+            .iter()
+            .any(|value| value.as_str() == Some("workspace.write_file"))
+    });
+    if !allowed {
+        return Err("受控写入项目文件能力未开启。".into());
+    }
+    let relative = text(request, "path")?;
+    let content = text(request, "content")?;
+    if content.contains('\0') {
+        return Err("二进制内容不能作为文本写入。".into());
+    }
+    if content.len() > 4 * 1024 * 1024 {
+        return Err("单次写入内容不能超过 4 MiB。".into());
+    }
+    let target = resolve_workspace_write_target(cwd, relative)?;
+    let existed = target.exists();
+    if existed {
+        let original = fs::read(&target).map_err(|error| error.to_string())?;
+        let current_revision = format!("{:x}", Sha256::digest(&original));
+        if let Some(base) = request["baseRevision"].as_str()
+            && current_revision != base
+        {
+            return Err("目标文件在确认期间已被修改，请重新检查差异。".into());
+        }
+    }
+    crate::storage::atomic_write(&target, content.as_bytes())?;
+    let revision = format!("{:x}", Sha256::digest(content.as_bytes()));
+    Ok(json!({
+        "path": relative.replace('\\', "/"),
+        "created": !existed,
+        "bytes": content.len(),
+        "revision": revision
+    }))
+}
+
+fn export_artifact(root: &Path, request: &Value) -> Result<Value, String> {
+    let cwd = Path::new(text(request, "cwd")?)
+        .canonicalize()
+        .map_err(|error| format!("无法打开项目目录：{error}"))?;
+    if !cwd.is_dir() {
+        return Err("请选择项目目录。".into());
+    }
+    let raw_name = text(request, "filename")?.trim();
+    let sanitized: String = raw_name
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_') || ch > '\u{7f}' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches(|ch| ch == '.' || ch == '-');
+    let filename = if trimmed.is_empty() {
+        "genui-export.html".to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    let content = text(request, "content")?;
+    if content.len() > 8 * 1024 * 1024 {
+        return Err("导出内容超过 8 MiB 上限。".into());
+    }
+    let folder = cwd.join(".omp-artifacts");
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let mut destination = folder.join(&filename);
+    if destination.exists() {
+        let stem = destination
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("genui");
+        let ext = destination
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("html");
+        let suffix = &uuid::Uuid::new_v4().to_string()[..8];
+        destination = folder.join(format!("{stem}-{suffix}.{ext}"));
+    }
+    crate::storage::atomic_write(&destination, content.as_bytes())?;
+    let external = crate::platform::external_path(&destination)
+        .to_string_lossy()
+        .into_owned();
+    let cwd_external = crate::platform::external_path(&cwd)
+        .to_string_lossy()
+        .into_owned();
+    let registered = if request["registerArtifact"].as_bool() != Some(false) {
+        Some(crate::desktop_tools::execute(
+            root,
+            &json!({"type":"artifact.add","cwd":cwd_external,"path":external}),
+        )?)
+    } else {
+        None
+    };
+    Ok(json!({"path": external, "registered": registered}))
+}
+
 fn capability(cwd: &Path, request: &Value, config: &Value) -> Result<Value, String> {
     if config["features"]["hostCalls"].as_bool() == Some(false) {
         return Err("宿主能力已关闭。".into());
@@ -223,6 +453,8 @@ fn capability(cwd: &Path, request: &Value, config: &Value) -> Result<Value, Stri
         "workspace.read",
         "workspace.diff",
         "workspace.search",
+        "workspace.status",
+        "workspace.tree",
     ];
     let allowed = config["capabilities"].as_array().map_or_else(
         || defaults.contains(&name),
@@ -253,6 +485,8 @@ fn capability(cwd: &Path, request: &Value, config: &Value) -> Result<Value, Stri
             }
             Ok(json!({"files":items,"truncated":truncated}))
         }
+        "workspace.tree" => workspace_tree(cwd, args),
+        "workspace.status" => workspace_status(cwd),
         "workspace.read" => crate::workspace_tools::execute(
             cwd,
             &json!({"type":"file.get","path":text(args,"path")?}),
@@ -327,6 +561,12 @@ pub fn execute(root: &Path, request: &Value) -> Result<Value, String> {
     }
     if operation == "genui.call" {
         return capability(Path::new(text(request, "cwd")?), request, &config);
+    }
+    if operation == "genui.write_file" {
+        return write_workspace_file(Path::new(text(request, "cwd")?), request, &config);
+    }
+    if operation == "genui.export" {
+        return export_artifact(root, request);
     }
     if matches!(operation, "genui.review.get" | "genui.review.save") {
         if config["features"]["persistence"].as_bool() != Some(true) {
@@ -432,7 +672,11 @@ mod tests {
             )
             .is_err()
         );
-        execute(&root, &json!({"type":"genui.review.save","id":"view","sourceRevision":"1-a","source":null})).unwrap();
+        execute(
+            &root,
+            &json!({"type":"genui.review.save","id":"view","sourceRevision":"1-a","source":null}),
+        )
+        .unwrap();
         let cleared = execute(&root, &json!({"type":"genui.clear"})).unwrap();
         assert_eq!(cleared["cleared"], 1);
         assert!(
@@ -453,10 +697,19 @@ mod tests {
         publish_asset(&json!({"name":"katex.js","contentType":"text/javascript; charset=utf-8","body":"window.k=1;"})).unwrap();
         let response = asset_response("katex.js");
         assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["Content-Type"], "text/javascript; charset=utf-8");
-        assert_eq!(String::from_utf8(response.into_body()).unwrap(), "window.k=1;");
+        assert_eq!(
+            response.headers()["Content-Type"],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            String::from_utf8(response.into_body()).unwrap(),
+            "window.k=1;"
+        );
         assert_eq!(asset_response("missing.js").status(), 404);
-        assert!(publish_asset(&json!({"name":"../evil.js","contentType":"text/javascript","body":""})).is_err());
+        assert!(
+            publish_asset(&json!({"name":"../evil.js","contentType":"text/javascript","body":""}))
+                .is_err()
+        );
     }
 
     #[test]
@@ -576,6 +829,39 @@ mod tests {
                 &root,
                 &json!({"capability":"workspace.read","args":{"path":"../desktop.json"}}),
                 &configuration
+            )
+            .is_err()
+        );
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/a.txt"), "hello").unwrap();
+        let tree = call("workspace.tree", json!({"path":"sub"}));
+        assert_eq!(tree["items"].as_array().unwrap().len(), 1);
+        assert_eq!(tree["items"][0]["path"], "sub/a.txt");
+        assert!(
+            write_workspace_file(
+                &root,
+                &json!({"path":"out.txt","content":"data"}),
+                &configuration
+            )
+            .is_err()
+        );
+        let write_cfg = json!({"enabled":true,"capabilities":["workspace.write_file"]});
+        let written = write_workspace_file(
+            &root,
+            &json!({"path":"nested/out.txt","content":"中文写入"}),
+            &write_cfg,
+        )
+        .unwrap();
+        assert_eq!(written["created"], true);
+        assert_eq!(
+            fs::read_to_string(root.join("nested/out.txt")).unwrap(),
+            "中文写入"
+        );
+        assert!(
+            write_workspace_file(
+                &root,
+                &json!({"path":"../escape.txt","content":"x"}),
+                &write_cfg,
             )
             .is_err()
         );

@@ -499,11 +499,24 @@ fn search_strips_genui_protocol_markers() {
             json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-06T10:00:00Z","message":{"role":"user","content":content}}),
         ],
     );
-    for hidden in ["SecretInstruction", "omp-media", "actionPayload", "omp-desktop-media"] {
-        let hit = execute(&fixture.root, &json!({"type":"session.search","query":hidden})).unwrap();
+    for hidden in [
+        "SecretInstruction",
+        "omp-media",
+        "actionPayload",
+        "omp-desktop-media",
+    ] {
+        let hit = execute(
+            &fixture.root,
+            &json!({"type":"session.search","query":hidden}),
+        )
+        .unwrap();
         assert_eq!(hit["total"], 0, "不应命中内部协议字段: {hidden}");
     }
-    let found = execute(&fixture.root, &json!({"type":"session.search","query":"真正的用户提问"})).unwrap();
+    let found = execute(
+        &fixture.root,
+        &json!({"type":"session.search","query":"真正的用户提问"}),
+    )
+    .unwrap();
     assert_eq!(found["total"], 1);
     let text = found["items"][0]["snippet"].as_str().unwrap();
     assert!(text.contains("真正的用户提问关键字"));
