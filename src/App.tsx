@@ -15,6 +15,7 @@ import GoalControls from './components/GoalControls';
 import CommandControls, { commandControls, control, PauseControls, RecordingDock, type CommandControl } from './components/CommandControls';
 import WorkflowControls, { isDesktopWorkflow, type DesktopWorkflow } from './components/WorkflowControls';
 import { resolveMenuToken, savedMenuEntries } from './lib/input-menu';
+import { composeSlashPrompt, isComposableCommand } from './lib/slash-completions';
 import { isBuiltinSlashCommand, mergeCommandEntries, resolveCommand } from './lib/command-routes';
 import { displayPath } from './lib/display-path';
 import { sessionKey, sessionPathKey, uniqueSessions } from './lib/session-identity';
@@ -58,7 +59,9 @@ import { version } from '../package.json';
 import { applyMotion, normalizeMotion } from './lib/motion';
 import { answerableQuestion, clearQuestions, completeQuestion, questionDraft, updateQuestionDraft } from './lib/question-draft';
 import { matchesShortcut, shortcutValue } from './lib/desktop-preferences';
-import { sendGenUIPrompt, displayUserPrompt } from './lib/genui-prompt';
+import { sendGenUIPrompt, displaySkillPrompt, displayUserPrompt, migrateGenUIPrompt, resetGenUIPrompt } from './lib/genui-prompt';
+import { isSessionNotice, isUserSkill, isUserTurn, swarmLaunchText } from './lib/transcript-items';
+import { composerMedia } from './lib/genui-media';
 import { genUIReviewCommand, reviewCompletedGenUI } from './lib/genui-review';
 import { normalizeGenUIConfiguration } from './lib/genui-config';
 import { useDesktopSchedules } from './lib/use-desktop-schedules';
@@ -315,7 +318,12 @@ export default function App() {
       if (payload.event.desktopSideQuestion === true) return;
       const completed = payload.event.type === 'session_settled' || payload.event.type === 'prompt_result' && payload.event.sessionSettled === true ? lifecycle.current[payload.sessionId] : undefined;
       lifecycle.event(payload);
+      if (payload.event.type === 'auto_compaction_end') {
+        const target = lifecycle.current[payload.sessionId];
+        resetGenUIPrompt(payload.sessionId, target?.path);
+      }
       if (completed) {
+        migrateGenUIPrompt(completed.id, completed.path);
         const ids = reviewCompletedGenUI(completed, genUISettings.current);
         if (ids?.length) lifecycle.update(completed.id, value => ({ ...value, state: { ...value.state, desktopReviewMessageIds: [...new Set([...(value.state.desktopReviewMessageIds ?? []), ...ids])].slice(-128) } }));
       }
@@ -600,14 +608,17 @@ export default function App() {
     const parsed = /^\s*\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
     const entry = parsed && resolveMenuToken(parsed[1], slashCommands.filter(item => ['slash', 'skill', 'extension', 'custom', 'mcp_prompt', 'file'].includes(item.kind ?? '')), bootstrap.preferences.inputMenus);
     if (entry) text = text.replace(/^(\s*\/)[^\s/]+/, (_token, prefix) => prefix + entry.name);
+    const composed = composeSlashPrompt(text, slashCommands, bootstrap.preferences.inputMenus);
+    const combined = composed.skills.length > 0 || composed.extensions.length > 0;
     actionPending.current = 'send';
     const submission = captureDraft(preserveDraft ? createDraft<ComposerAttachment>(text) : composerDraft);
     const edit = submission.draft.edit;
     const target: SessionTarget = { source: session, cwd, draftKey, revision: selectionRevision.current };
     setSending(true); setError(''); setPinNonce(value => value + 1);
     try {
-      const slash = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+      const slash = combined ? null : /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
       if (edit && slash) throw Error(bootstrap.preferences.language === 'zh' ? '编辑重发需要对话正文。请先取消编辑再运行斜杠命令。' : 'Enter a conversation message. Cancel editing before running a slash command.');
+      if (edit && combined) throw Error(bootstrap.preferences.language === 'zh' ? '请先重发修改后的正文，再运行技能或扩展命令。' : 'Resend the edited message before running skills or extension commands.');
       if (!edit && slash?.[1] === 'swarm') {
         if (!swarmEnabled) throw Error(bootstrap.preferences.language === 'zh' ? '请在进阶设置中启用 Swarm 协作。' : 'Enable Swarm collaboration in Advanced Settings.');
         if (submission.attachments.length || submission.references.length) throw Error(bootstrap.preferences.language === 'zh' ? '请直接输入协作目标。附件和引用已保留在草稿中。' : 'Enter the collaboration goal as text. Attachments and references are still in your draft.');
@@ -632,11 +643,24 @@ export default function App() {
       await lifecycle.run(async () => {
         const current = await prepareSession(true, target);
         if (current.historyOnly) throw Error(t.launchError);
-        const body = encodeReferencedPrompt(text, submission.references);
+        for (const message of composed.extensions) {
+          await rpc(current.id, 'prompt', { message });
+          // 扩展可能改变当前会话，正文仍归属于用户开始发送时的会话。
+          if (target.revision !== selectionRevision.current || lifecycle.current[current.id]?.state.sessionId !== current.state.sessionId) throw Error(t.messageChanged);
+        }
+        const body = encodeReferencedPrompt(composed.body, submission.references);
+        if (!body && !composed.skills.length && !submission.attachments.length) {
+          if (acknowledgeDraft(submission)) showDraft(submission.draft);
+          return;
+        }
         const command = !edit && isSessionRunning(current) ? delivery === 'follow_up' ? 'follow_up' : 'steer' : 'prompt';
+        const uploaded = composerMedia(submission.attachments);
+        const knownMedia = current.path && normalizeGenUIConfiguration(bootstrap.preferences.generativeUI).enabled
+          ? await request('genui.media', { path: current.path }).catch(() => []) : [];
+        if (edit) resetGenUIPrompt(current.id, current.path);
         await sendGenUIPrompt(current.path ?? current.id, body, bootstrap.preferences.generativeUI, async message => {
-          const fields = attachmentPayload(message, submission.attachments);
-          if (!edit) return rpc(current.id, command, fields);
+          const fields = attachmentPayload([[...composed.skills, message].filter(Boolean).join(' '), uploaded.metadata].filter(Boolean).join('\n\n'), submission.attachments);
+          if (!edit) return composed.skills.length ? rpc(current.id, 'prompt', { ...fields, streamingBehavior: command === 'follow_up' ? 'followUp' : 'steer' }) : rpc(current.id, command, fields);
           const tree = await rpc(current.id, 'get_entries');
           if (tree.desktopEdit !== true) throw Error(t.editedMessageRuntime);
           const entry = editableEntry(tree, edit.entryId);
@@ -672,7 +696,8 @@ export default function App() {
             lifecycle.update(current.id, view => ({ ...view, messages: previous.messages, nextCursor: previous.nextCursor, afterCursor: previous.afterCursor }));
             throw error;
           }
-        });
+        }, [...knownMedia, ...uploaded.items]);
+        migrateGenUIPrompt(current.id, lifecycle.current[current.id]?.path ?? current.path);
         if (edit) delete submission.draft.edit;
         lifecycle.update(current.id, view => ({ ...view, hidden: false }));
         for (const item of submission.attachments) if (item.type === 'file') item.managed = false;
@@ -709,13 +734,37 @@ export default function App() {
       lifecycle.update(id, current => current.pending.includes(question) ? updateQuestionDraft(current, question.id, draft => ({ ...draft, submitting: false, error: error instanceof Error ? error.message : String(error) })) : current);
     }
   };
-  const recallLast = () => { const list = session?.messages ?? []; for (let i = list.length - 1; i >= 0; i--) if (list[i].role === 'user') { const prompt = parseReferencedPrompt(displayUserPrompt(messageText(list[i]))); changeDraft(composerDraft, prompt.body, composerDraft.attachments, prompt.references); return; } };
+  const recallLast = () => {
+    const list = session?.messages ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const message = list[i];
+      if (!isUserTurn(message) || isSessionNotice(message)) continue;
+      const launch = swarmLaunchText(message);
+      const text = launch !== undefined ? `/swarm ${launch}`
+        : isUserSkill(message) && typeof message.details?.prompt === 'string' ? displaySkillPrompt(message.details.prompt)
+          : displayUserPrompt(messageText(message));
+      const prompt = parseReferencedPrompt(text);
+      changeDraft(composerDraft, prompt.body, composerDraft.attachments, prompt.references);
+      return;
+    }
+  };
   const prepareCommand = (text: string) => { changeDraft(composerDraft, text); setPage(null); setSettingsOpen(false); requestAnimationFrame(() => textarea.current?.focus()); };
   const chooseInputCommand = (command: string) => {
     setAttachmentMenu(false); setModelPicker(false);
     const name = command.slice(1);
     const shortcut = slashCommands.find(entry => entry.resource && entry.name === name);
     if (shortcut) { navigateCommand(shortcut); return; }
+    const contributed = slashCommands.find(entry => entry.name === name && isComposableCommand(entry));
+    if (contributed) {
+      const text = composerDraft.text;
+      const lineEnd = text.indexOf('\n');
+      const end = lineEnd < 0 ? text.length : lineEnd;
+      const prefix = text.slice(0, end).trimEnd();
+      const inserted = `${prefix}${prefix ? ' ' : ''}${command} `;
+      changeDraft(composerDraft, inserted + text.slice(end));
+      requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(inserted.length, inserted.length); });
+      return;
+    }
     const builtin = slashCommands.find(entry => entry.name === name && isBuiltinSlashCommand(entry));
     if (builtin && (isDesktopWorkflow(name) || commandControls.some(command => command === name) || ['tan', 'pause', 'debug', 'record', 'plan', 'plan-review'].includes(name))) {
       navigateCommand(builtin); return;
@@ -858,13 +907,13 @@ export default function App() {
     setPage(null);
     const run = (action: (current: SessionView) => Promise<void>) => { void lifecycle.run(async () => action(await prepareSession())).catch(showError); };
     if (route.kind === 'session') {
-      if (route.action === 'new') run(async current => { await rpc(current.id, 'new_session'); lifecycle.update(current.id, clearQuestions); await lifecycle.refresh(current.id, true, t.newTitle); });
+      if (route.action === 'new') run(async current => { resetGenUIPrompt(current.id, current.path); await rpc(current.id, 'new_session'); lifecycle.update(current.id, clearQuestions); await lifecycle.refresh(current.id, true, t.newTitle); });
       if (route.action === 'close') void closeSession();
       if (route.action === 'restart') void reconnectSettingsSession().catch(showError);
       return true;
     }
     if (route.kind === 'rpc') {
-      run(async current => { await rpc(current.id, route.command, route.params); await lifecycle.refresh(current.id, false, t.newTitle); });
+      run(async current => { if (route.command === 'compact') resetGenUIPrompt(current.id, current.path); await rpc(current.id, route.command, route.params); await lifecycle.refresh(current.id, false, t.newTitle); });
       return true;
     }
     if (route.kind === 'terminal') {
@@ -914,6 +963,22 @@ export default function App() {
     lifecycle.update(id, value => ({ ...value, hidden: false }));
     await lifecycle.refresh(id, true, t.newTitle);
   };
+  const genUIConfigKey = JSON.stringify(normalizeGenUIConfiguration(bootstrap.preferences.generativeUI));
+  const reviewSessionRef = useRef({ session, cwd, draftKey });
+  reviewSessionRef.current = { session, cwd, draftKey };
+  const genUIProps = useMemo(() => session ? {
+    configuration: normalizeGenUIConfiguration(bootstrap.preferences.generativeUI),
+    sessionId: session.historyOnly ? undefined : session.id,
+    sessionKey: sessionKey(session),
+    cwd,
+    language: bootstrap.preferences.language,
+    onSend: (text: string) => committedTranscriptActions.current.send(text, true),
+    reviewMessageIds: session.state.desktopReviewMessageIds,
+    getReviewSession: session.historyOnly ? () => lifecycle.run(async () => {
+      const current = reviewSessionRef.current;
+      return (await prepareSession(true, { source: current.session, cwd: current.cwd, draftKey: current.draftKey, revision: selectionRevision.current })).id;
+    }) : undefined,
+  } : undefined, [genUIConfigKey, session?.id, session?.path, session?.historyOnly, session?.state.desktopReviewMessageIds, cwd, bootstrap.preferences.language]);
   const transcript = useMemo(() => session && (session.messages.length || currentPlan) ? <Transcript
     key={sessionKey(session)} restoreKey={sessionKey(session)} pinNonce={pinNonce}
     planCard={currentPlan ? { anchor: currentPlan.anchor, element: <PlanCard key={currentPlan.plan.revision ?? 'draft'} id={session.id}
@@ -926,13 +991,14 @@ export default function App() {
     referenceSource={{ sessionId: session.id, sessionPath: session.path, sessionTitle: session.title }}
     onReference={value => committedTranscriptActions.current.reference(value)}
     sideQuestionThreads={sideQuestionThreads} onSideQuestionThread={id => committedTranscriptActions.current.openSideQuestionThread(id)}
-    genui={{ configuration: normalizeGenUIConfiguration(bootstrap.preferences.generativeUI), sessionId: session.historyOnly ? undefined : session.id, sessionKey: sessionKey(session), cwd, language: bootstrap.preferences.language, onSend: text => committedTranscriptActions.current.send(text, true), reviewMessageIds: session.state.desktopReviewMessageIds, getReviewSession: session.historyOnly ? () => lifecycle.run(async () => (await prepareSession(true, { source: session, cwd, draftKey, revision: selectionRevision.current })).id) : undefined }}
+    onOpenSwarm={() => { setDesktopTab(null); setInspector('swarm'); }}
+    genui={genUIProps}
     messages={session.messages} t={t} busy={busy} runStartedAt={session.state.desktopRunStartedAt} activity={session.state.activity}
     actionsDisabled={sending || messageAction} onEdit={message => committedTranscriptActions.current.editMessage(message)} onRetry={() => committedTranscriptActions.current.retryTurn()}
     loadEarlier={session.nextCursor ? () => committedTranscriptActions.current.earlier() : undefined}
     loadLater={session.afterCursor ? () => committedTranscriptActions.current.later() : undefined}
     loadingEarlier={historyPageLoading?.id === session.id && historyPageLoading.revision === selectionRevision.current}
-  /> : null, [session, pinNonce, bootstrap.preferences, targetMessageId, sideQuestionThreads, cwd, t, busy, sending, messageAction, historyPageLoading, selectionRevision.current, currentPlan]);
+  /> : null, [session, pinNonce, bootstrap.preferences, targetMessageId, sideQuestionThreads, cwd, t, busy, sending, messageAction, historyPageLoading, selectionRevision.current, currentPlan, genUIProps]);
   return <LinkTargets cwd={cwd} language={bootstrap.preferences.language} onOpenFile={(path, line) => { setOpenFile({ path, line, nonce: Date.now() }); openDesktop('editor'); }} onOpenUrl={url => { setBrowserTarget({ url, scope: browserScope }); openDesktop('browser'); }}><div className={`window-frame${sidebar ? '' : ' sidebar-hidden'}`}>
     <WindowChrome language={bootstrap.preferences.language} sidebar={sidebar} sidebarLabel={sidebar ? t.collapse : t.expand} sidebarDisabled={!!terminalId} toggleSidebar={() => setSidebar(value => !value)} />
     <div className="app-shell">
@@ -1022,7 +1088,7 @@ export default function App() {
               {attachments.length > 0 && <ComposerAttachments items={attachments} language={bootstrap.preferences.language} disabled={sending || (messageAction && actionPending.current === 'edit')} name={attachmentName} remove={removeAttachment} />}
               {composerDraft.edit && <div className="composer-edit-status"><span>{t.editMessage}</span><button className="quiet-button" type="button" disabled={sending} onClick={cancelEdit}>{t.cancel}</button></div>}
               {standalone?.draft === composerDraft.id && <CommandEntry key={standalone.command} command={standalone.command} language={bootstrap.preferences.language} cancel={closeStandalone} run={text => send(text, true)} />}
-               <ComposerReferences references={references} onRemove={id => changeDraft(composerDraft, composerDraft.text, composerDraft.attachments, composerDraft.references.filter(value => value.id !== id))} /><ComposerInput key={composerDraft.id} textareaRef={textarea} value={draft} onChange={text => changeDraft(composerDraft, text)} onSend={() => void send()} onRecall={recallLast} commands={slashCommands} overrides={bootstrap.preferences.inputMenus?.slash} openResource={entry => navigateCommand(entry)} language={bootstrap.preferences.language} onCommandsOpen={() => void loadSlashCommands()} disabled={messageAction && actionPending.current === 'edit'} cwd={cwd} t={t} />
+               <ComposerReferences references={references} onRemove={id => changeDraft(composerDraft, composerDraft.text, composerDraft.attachments, composerDraft.references.filter(value => value.id !== id))} /><ComposerInput key={composerDraft.id} textareaRef={textarea} value={draft} onChange={text => changeDraft(composerDraft, text)} onSend={() => void send()} onRecall={recallLast} commands={slashCommands} overrides={bootstrap.preferences.inputMenus?.slash} openResource={entry => navigateCommand(entry)} standalone={chooseInputCommand} language={bootstrap.preferences.language} onCommandsOpen={() => void loadSlashCommands()} disabled={messageAction && actionPending.current === 'edit'} cwd={cwd} t={t} />
               <div className="composer-toolbar"><input className="visually-hidden" type="file" tabIndex={-1} accept="image/*" multiple ref={fileInput} onChange={event => { const input = event.currentTarget; void addAttachmentFiles(Array.from(input.files ?? [])).catch(showError); input.value = ''; }} />
                 <div className="attachment-control" ref={attachmentControl} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setAttachmentMenu(false); }}>
                   <button ref={addButton} disabled={messageAction && actionPending.current === 'edit'} className="icon-button" title={t.addContent} aria-haspopup="menu" aria-expanded={attachmentMenu} aria-controls={attachmentMenu ? 'attachment-menu' : undefined} onClick={() => { if (!attachmentMenu && Object.keys(bootstrap.preferences.inputMenus?.plus ?? {}).some(id => id.includes('/'))) void loadSlashCommands(); setAttachmentMenu(value => !value); setModelPicker(false); }}><Plus size={18} /></button>

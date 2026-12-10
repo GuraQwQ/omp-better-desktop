@@ -8,6 +8,7 @@ mod community;
 mod desktop_extras;
 mod desktop_tools;
 mod genui;
+mod genui_media;
 mod history;
 mod launch;
 mod model_catalog;
@@ -630,11 +631,26 @@ pub fn run() {
                 request,
             )
         })
-        .register_uri_scheme_protocol("genui", |context, request| {
+        .register_asynchronous_uri_scheme_protocol("genui", |context, request, responder| {
             if context.webview_label() == browser_workspace::LABEL {
-                return browser_workspace::forbidden_resource();
+                responder.respond(browser_workspace::forbidden_resource());
+                return;
             }
-            genui::document_response(request)
+            let path = request.uri().path().to_owned();
+            if let Some(name) = path.strip_prefix("/asset-") {
+                responder.respond(genui::asset_response(name));
+                return;
+            }
+            if let Some(token) = path.strip_prefix("/media-") {
+                let root = context.app_handle().state::<Desktop>().root.clone();
+                let token = token.to_owned();
+                // 媒体请求涉及磁盘读取和 Base64 解码，放到独立线程避免阻塞 WebView 协议线程。
+                std::thread::spawn(move || {
+                    responder.respond(genui_media::response(&root, &token, &request));
+                });
+                return;
+            }
+            responder.respond(genui::document_response(request));
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())

@@ -9,6 +9,7 @@ import { TargetLink } from '../../components/LinkTargets';
 import Question from '../../components/Question';
 import ToolSteps from '../../components/ToolSteps';
 import { normalizeGenUIConfiguration } from '../../lib/genui-config';
+import { displayUserPrompt } from '../../lib/genui-prompt';
 import { messageText } from '../../lib/session-state';
 import { projectTranscript } from '../../lib/transcript-items';
 import { formatUsageAmount, summarizeSessionUsage } from '../../lib/session-usage';
@@ -126,12 +127,12 @@ export default function SideQuestions(props: Props) {
       const usage = summarizeSessionUsage({ contextUsage: metrics?.contextUsage ?? (live ? runtime?.state.contextUsage : null), tokens: metrics ? { ...metrics, total: metrics.totalTokens } : undefined });
       return <article className="desktop-record side-question-record" key={record.id} data-side-question-id={record.id}>
       <header><span>{statusLabels[record.status][zh ? 0 : 1]}</span><button className="quiet-button" disabled={record.status === 'running'} aria-label={zh ? `移除旁问 ${record.question}` : `Remove question ${record.question}`} onClick={() => conversation.remove(currentThread.id, record.id)}>{zh ? '移除' : 'Remove'}</button></header>
-      {record.quote && <blockquote>{record.quote}</blockquote>}<p className="side-question-question">{record.question}</p>
+      {record.quote && <blockquote>{record.quote}</blockquote>}<p className="side-question-question">{displayUserPrompt(record.question)}</p>
       {record.attachments?.length ? <div className="side-question-record-attachments">{record.attachments.map((item, index) => item.type === 'image' ? <ZoomableImage key={index} src={`data:${item.mimeType};base64,${item.data}`} alt={item.name} language={language} /> : <TargetLink key={index} href={item.path} title={item.path}>{item.name}</TargetLink>)}</div> : null}
       {!!record.warnings?.length && <div className="side-question-material-note" role="status"><span>{zh ? '附件材料' : 'Attachment material'}</span><ul>{record.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
       {tools.map(item => <ToolSteps key={item.id} messages={item.messages} t={t} active={live} />)}
       {answer && <div className="side-question-answer"><Suspense fallback={<p className="preserve-lines">{answer}</p>}>{config.enabled && config.features.sideQuestions
-        ? <RichMessage text={answer} id={record.id} sessionKey={currentThread.runtimePath} cwd={props.cwd} language={language} configuration={config} isStreaming={live} onSend={async text => { if (running) throw Error(t.running); conversation.edit(currentThread.id, { draft: text }); await conversation.ask(); }} />
+        ? <RichMessage text={answer} id={record.id} sessionKey={`${key}:${currentThread.id}`} cwd={props.cwd} language={language} configuration={config} isStreaming={live} onSend={async text => { if (running) throw Error(t.running); await conversation.ask(text); }} />
         : <Markdown text={answer} t={t} live={live} />}</Suspense></div>}
       {(usage.used !== null || usage.total !== null || rate > 0) && <div className="side-question-metrics desktop-tool-hint">
         {usage.used !== null && <span>{t.context} {formatUsageAmount(usage.used, language)} / {formatUsageAmount(usage.window, language)}</span>}
@@ -140,7 +141,7 @@ export default function SideQuestions(props: Props) {
         {rate > 0 && <span>{rate.toFixed(1)} tok/s</span>}
       </div>}
       {record.error && <p className="desktop-error">{record.error}</p>}
-      <div className="desktop-tool-actions">{record.status === 'running' ? <button className="quiet-button" onClick={() => void conversation.cancelRecord(record)}>{cancelling ? zh ? '正在取消…' : 'Cancelling…' : zh ? '取消旁问' : 'Cancel question'}</button> : <button className="quiet-button" onClick={() => conversation.edit(currentThread.id, { draft: record.question, quote: record.quote, attachments: record.attachments ?? [] })}>{zh ? '编辑再问' : 'Edit question'}</button>}{record.answer && <button className="quiet-button" onClick={() => props.onReference(`${record.question}\n\n${record.answer}`)}>{zh ? '引用到草稿' : 'Quote to draft'}</button>}</div>
+      <div className="desktop-tool-actions">{record.status === 'running' ? <button className="quiet-button" onClick={() => void conversation.cancelRecord(record)}>{cancelling ? zh ? '正在取消…' : 'Cancelling…' : zh ? '取消旁问' : 'Cancel question'}</button> : <button className="quiet-button" onClick={() => conversation.edit(currentThread.id, { draft: displayUserPrompt(record.question), quote: record.quote, attachments: record.attachments ?? [] })}>{zh ? '编辑再问' : 'Edit question'}</button>}{record.answer && <button className="quiet-button" onClick={() => props.onReference(`${displayUserPrompt(record.question)}\n\n${record.answer}`)}>{zh ? '引用到草稿' : 'Quote to draft'}</button>}</div>
     </article>; })}</div>
     {runtime && question && !!questionKey && <Question key={questionKey} question={question} draft={answers[questionKey] ?? questionDraft(runtime, question)} change={update => setAnswers(values => ({ ...values, [questionKey]: typeof update === 'function' ? update(values[questionKey] ?? questionDraft(runtime, question)) : update }))} language={language} t={t} answer={async response => {
       try { if (question.method !== 'open_url') await request('session.ui', { id: runtime.id, response }); setAnswered(values => [...values, questionKey]); }

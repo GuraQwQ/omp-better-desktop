@@ -481,3 +481,33 @@ fn concurrent_archives_keep_both_markers_and_unicode_snippets() {
     assert!(preview.starts_with('…'));
     history::clear_cache(&fixture.root);
 }
+
+#[test]
+fn search_strips_genui_protocol_markers() {
+    let fixture = Fixture::new();
+    let content = concat!(
+        "[omp-desktop-genui-media]\n- image: omp-media:abc \"a.png\"\n[/omp-desktop-genui-media]\n\n",
+        "[omp-desktop-genui]\nOpenUI Tabs SecretInstruction\n[/omp-desktop-genui]\n\n",
+        "真正的用户提问关键字",
+        "\n\n[omp-desktop-media] {\"key\":\"11111111-1111-4111-8111-111111111111\",\"images\":[\"a.png\"],\"videos\":[]}",
+        "\n\n[omp-desktop-genui-action]\n{\"secretField\":\"actionPayload\"}\n[/omp-desktop-genui-action]"
+    );
+    fixture.log(
+        "omp/agent/sessions/project/genui.jsonl",
+        &[
+            json!({"type":"session","id":"genui","cwd":"D:/项目"}),
+            json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-06T10:00:00Z","message":{"role":"user","content":content}}),
+        ],
+    );
+    for hidden in ["SecretInstruction", "omp-media", "actionPayload", "omp-desktop-media"] {
+        let hit = execute(&fixture.root, &json!({"type":"session.search","query":hidden})).unwrap();
+        assert_eq!(hit["total"], 0, "不应命中内部协议字段: {hidden}");
+    }
+    let found = execute(&fixture.root, &json!({"type":"session.search","query":"真正的用户提问"})).unwrap();
+    assert_eq!(found["total"], 1);
+    let text = found["items"][0]["snippet"].as_str().unwrap();
+    assert!(text.contains("真正的用户提问关键字"));
+    assert!(!text.contains("[omp-desktop-genui]"));
+    assert!(!text.contains("[omp-desktop-genui-action]"));
+    history::clear_cache(&fixture.root);
+}

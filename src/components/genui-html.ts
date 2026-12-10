@@ -1,76 +1,231 @@
+import { convertFileSrc } from '@tauri-apps/api/core';
+import { native, request } from '../lib/bridge';
 import type { GenUIConfiguration } from '../lib/genui-config';
-import { genUIMathDelimiters } from '../lib/genui';
-import katexRuntime from 'katex/dist/katex.min.js?raw';
-import katexAutoRender from 'katex/dist/contrib/auto-render.min.js?raw';
+import { genUIMathDelimiters, hasGenUIMath } from '../lib/genui';
 import choiceControls from './choice-controls.css?inline';
 import enhancements from './genui-enhancements.css?inline';
+import { genUIMediaUrl, type GenUIMedia } from '../lib/genui-media';
 
 export const GENUI_THEME_NAMES = ['surface', 'text', 'muted', 'border', 'accent', 'on-accent', 'success', 'warning', 'danger'] as const;
+export const GENUI_INDEPENDENT_THEME: Record<string, string> = {
+  surface: '#fff', text: '#242424', muted: '#666', border: '#ddd', accent: '#245fae', 'on-accent': '#fff', success: '#28764c', warning: '#a3620d', danger: '#b12e35', scheme: 'light', motion: 'rich',
+};
+
 export function genUITheme(element: Element): Record<string, string> {
   const computed = getComputedStyle(element);
-  return { ...Object.fromEntries(GENUI_THEME_NAMES.map(name => [name, computed.getPropertyValue(`--genui-${name}`).trim()])), scheme: computed.colorScheme, motion: document.documentElement.dataset.motion ?? 'rich', 'motion-fast': computed.getPropertyValue('--motion-fast').trim(), 'ease-enter': computed.getPropertyValue('--ease-enter').trim() };
+  return {
+    ...Object.fromEntries(GENUI_THEME_NAMES.map(name => [name, computed.getPropertyValue(`--genui-${name}`).trim()])),
+    scheme: computed.colorScheme,
+    motion: document.documentElement.dataset.motion ?? 'rich',
+    'motion-fast': computed.getPropertyValue('--motion-fast').trim(),
+    'ease-enter': computed.getPropertyValue('--ease-enter').trim(),
+  };
 }
 
-export function genUIHtmlDocument(source: string, config: GenUIConfiguration, channel: string, state: Record<string, unknown>, theme: Record<string, string>, complete: boolean) {
+export function initialGenUITheme(followTheme: boolean): Record<string, string> {
+  if (!followTheme) return { ...GENUI_INDEPENDENT_THEME, motion: document.documentElement.dataset.motion ?? 'rich' };
+  const computed = getComputedStyle(document.documentElement);
+  const pick = (...vars: string[]) => vars.map(name => computed.getPropertyValue(name).trim()).find(Boolean) ?? '';
+  return {
+    surface: pick('--genui-surface', '--surface-raised'),
+    text: pick('--genui-text', '--text'),
+    muted: pick('--genui-muted', '--muted'),
+    border: pick('--genui-border', '--line'),
+    accent: pick('--genui-accent', '--accent'),
+    'on-accent': pick('--genui-on-accent', '--on-accent'),
+    success: pick('--genui-success', '--success'),
+    warning: pick('--genui-warning', '--warning', '--accent'),
+    danger: pick('--genui-danger', '--danger'),
+    scheme: computed.colorScheme,
+    motion: document.documentElement.dataset.motion ?? 'rich',
+    'motion-fast': computed.getPropertyValue('--motion-fast').trim(),
+    'ease-enter': computed.getPropertyValue('--ease-enter').trim(),
+  };
+}
+
+export type GenUIKatexAsset = { src?: string; inline?: string };
+let katexAssetPromise: Promise<GenUIKatexAsset> | undefined;
+export function ensureGenUIKatexAsset(): Promise<GenUIKatexAsset> {
+  return katexAssetPromise ??= Promise.all([
+    import('katex/dist/katex.min.js?raw'),
+    import('katex/dist/contrib/auto-render.min.js?raw'),
+  ]).then(async ([runtime, autoRender]) => {
+    const body = `${runtime.default}\n${autoRender.default}`;
+    if (!native) return { inline: body };
+    await request('genui.asset', { name: 'katex.js', contentType: 'text/javascript; charset=utf-8', body });
+    return { src: convertFileSrc('asset-katex.js', 'genui') };
+  }).catch(error => {
+    katexAssetPromise = undefined;
+    throw error;
+  });
+}
+
+export function genUIHtmlDocument(
+  source: string,
+  config: GenUIConfiguration,
+  channel: string,
+  state: Record<string, unknown>,
+  theme: Record<string, string>,
+  complete: boolean,
+  media: GenUIMedia[] = [],
+  katex?: GenUIKatexAsset,
+) {
   const nonce = crypto.randomUUID().replace(/-/g, '');
   const doc = new DOMParser().parseFromString(source, 'text/html');
   const csp = doc.createElement('meta');
   csp.httpEquiv = 'Content-Security-Policy';
-  csp.content = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src https: http: data:; media-src https: http: data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'`;
+  csp.content = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src https: http: data: genui:; media-src https: http: data: genui:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'`;
   doc.querySelectorAll('meta[http-equiv],base,iframe,object,embed,link').forEach(node => node.remove());
   doc.querySelectorAll('*').forEach(element => { for (const attribute of [...element.attributes]) if (/^on/i.test(attribute.name)) element.removeAttribute(attribute.name); });
   if (!config.features.state || !complete) doc.querySelectorAll('input,select,textarea').forEach(element => element.setAttribute('disabled', ''));
   for (const script of doc.querySelectorAll('script')) {
-    if (!config.features.scripts || !complete || script.src || script.type === 'module') script.remove();
+    if (!config.features.scripts || !complete || script.src || script.type === 'importmap') script.remove();
     else script.setAttribute('nonce', nonce);
   }
   doc.head.prepend(csp);
-  const styles = doc.createElement('style');
-  styles.textContent = `:root{${Object.entries(theme).map(([name,value]) => `--genui-${name}:${value};`).join('')}color-scheme:var(--genui-scheme,light)}*{box-sizing:border-box}html,body{margin:0;min-height:1px;font:13px/1.6 system-ui;background:var(--genui-surface);color:var(--genui-text)}body{padding:16px;overflow-wrap:anywhere}input,textarea,select,button{font:inherit;color:inherit}input,textarea,select,button{background:var(--genui-surface);border:1px solid var(--genui-border);border-radius:6px;padding:8px}a{color:var(--genui-accent)}img{cursor:zoom-in}img,video,svg{max-width:100%}pre{overflow:auto}button{cursor:pointer;padding:8px 12px}`;
-  doc.head.append(styles);
-  doc.documentElement.dataset.motion = theme.motion ?? 'rich';
-  styles.textContent += `:root{--surface:var(--genui-surface);--surface-raised:var(--genui-surface);--text:var(--genui-text);--line:var(--genui-border);--accent:var(--genui-accent);--on-accent:var(--genui-on-accent);--accent-soft:color-mix(in srgb,var(--genui-accent) 16%,transparent);--focus-ring:0 0 0 2px var(--genui-accent);--motion-fast:var(--genui-motion-fast,140ms);--ease-enter:var(--genui-ease-enter,cubic-bezier(.16,1,.3,1))}${choiceControls}`;
-  if (!config.features.showFrame) {
-    styles.textContent += 'html,body{background:transparent}body{padding:0}';
-    doc.head.insertBefore(styles, csp.nextSibling);
+  const referrer = doc.createElement('meta');
+  referrer.name = 'referrer'; referrer.content = 'no-referrer';
+  doc.head.insertBefore(referrer, csp.nextSibling);
+  for (const element of doc.querySelectorAll('img[src],video[src],video[poster],video source[src]')) {
+    for (const name of ['src', 'poster']) {
+      const value = element.getAttribute(name);
+      if (!value?.startsWith('omp-media:')) continue;
+      const url = genUIMediaUrl(value, name === 'poster' || element.matches('img') ? 'image' : 'video', media);
+      if (url) element.setAttribute(name, url); else element.removeAttribute(name);
+      if (element.matches('img')) element.removeAttribute('srcset');
+    }
   }
+  const mediaMap: Record<string, string> = {};
+  for (const item of media) {
+    const url = genUIMediaUrl(`omp-media:${item.id}`, item.kind, media);
+    if (url) mediaMap[`omp-media:${item.id}`] = url;
+  }
+  const styles = doc.createElement('style');
+  // 基础重置一律放在模型 <style> 之前并用 :where 降权，避免覆盖模型自定义样式。
+  styles.textContent = `:root{${Object.entries(theme).map(([name, value]) => `--genui-${name}:${value};`).join('')}color-scheme:var(--genui-scheme,light);--surface:var(--genui-surface);--surface-raised:var(--genui-surface);--text:var(--genui-text);--line:var(--genui-border);--accent:var(--genui-accent);--on-accent:var(--genui-on-accent);--accent-soft:color-mix(in srgb,var(--genui-accent) 16%,transparent);--focus-ring:0 0 0 2px var(--genui-accent);--motion-fast:var(--genui-motion-fast,140ms);--ease-enter:var(--genui-ease-enter,cubic-bezier(.16,1,.3,1))}:where(*){box-sizing:border-box}:where(html,body){margin:0;height:auto;min-height:1px;font:13px/1.6 system-ui;background:${config.features.showFrame ? 'var(--genui-surface)' : 'transparent'};color:var(--genui-text)}:where(body){padding:${config.features.showFrame ? '16px' : '0'};overflow-wrap:anywhere}:where(input,textarea,select,button){font:inherit;color:inherit;background:var(--genui-surface);border:1px solid var(--genui-border);border-radius:6px;padding:8px}:where(a){color:var(--genui-accent)}:where(img){cursor:zoom-in}:where(img,video,svg){max-width:100%}:where(pre){overflow:auto}:where(button){cursor:pointer;padding:8px 12px}${choiceControls}`;
+  doc.head.insertBefore(styles, referrer.nextSibling);
+  doc.documentElement.dataset.motion = theme.motion ?? 'rich';
   if (config.features.visualEnhancements) {
     doc.body.classList.add('omp-ui-enhanced');
     const effectStyles = doc.createElement('style');
     effectStyles.textContent = enhancements;
-    doc.head.insertBefore(effectStyles, csp.nextSibling);
+    doc.head.insertBefore(effectStyles, styles.nextSibling);
   }
-  if (source.includes('$') || source.includes('\\(') || source.includes('\\[')) {
-    const math = doc.createElement('script');
-    math.setAttribute('nonce', nonce);
-    math.textContent = `${katexRuntime}\n${katexAutoRender}\n;addEventListener('DOMContentLoaded', () => {
+  if (katex && hasGenUIMath(source, true)) {
+    if (katex.src) {
+      const runtime = doc.createElement('script');
+      runtime.setAttribute('nonce', nonce);
+      runtime.src = katex.src;
+      doc.head.append(runtime);
+    } else if (katex.inline) {
+      const runtime = doc.createElement('script');
+      runtime.setAttribute('nonce', nonce);
+      runtime.textContent = katex.inline;
+      doc.head.append(runtime);
+    }
+    const mathInit = doc.createElement('script');
+    mathInit.setAttribute('nonce', nonce);
+    mathInit.textContent = `;addEventListener('DOMContentLoaded',()=>{
+      if(typeof renderMathInElement!=='function')return;
       const options={delimiters:${JSON.stringify(genUIMathDelimiters)},output:'mathml',trust:false,ignoredClasses:['katex','katex-display'],errorCallback:()=>{}};
-      const observer=new MutationObserver(update);
-      function update(){observer.disconnect();try{renderMathInElement(document.body,options);}finally{observer.observe(document.body,{childList:true,characterData:true,subtree:true});}}
-      update();
+      const skip=el=>{const t=el.textContent||'';if(!t.includes('$')&&!t.includes('\\\\(')&&!t.includes('\\\\['))return true;if(/(?:\\$\\$|\\\\\\(|\\\\\\[)/.test(t))return false;for(const m of t.matchAll(/(?<!\\\\)\\$(?!\\$)((?:\\\\.|[^$\\n])+?)\\$/g)){const r=m[0],i=m[1],a=t[(m.index||0)+r.length]||'';if(/^\\$\\d/.test(r)&&/\\d/.test(a)&&!/[\\\\=^_]/.test(i))continue;if(i.startsWith('{')&&!/[\\\\=^_]/.test(i))continue;return false;}return true;};
+      const pending=new Set();let scheduled=0;
+      const flush=()=>{scheduled=0;observer.disconnect();try{for(const node of pending){if(node.isConnected&&!skip(node))renderMathInElement(node,options);}pending.clear();}finally{observer.observe(document.body,{childList:true,characterData:true,subtree:true});}};
+      const queue=node=>{const el=node.nodeType===1?node:node.parentElement;if(!el||el.closest('.katex,.katex-display,script,style,code,pre'))return;pending.add(el);if(!scheduled)scheduled=requestAnimationFrame(flush);};
+      const observer=new MutationObserver(list=>{for(const m of list){if(m.type==='characterData')queue(m.target);else for(const n of m.addedNodes)queue(n);}});
+      if(!skip(document.body)){try{renderMathInElement(document.body,options);}catch{}}
+      observer.observe(document.body,{childList:true,characterData:true,subtree:true});
     });`;
-    doc.head.append(math);
+    doc.head.append(mathInit);
   }
   const bridge = doc.createElement('script');
   bridge.setAttribute('nonce', nonce);
   bridge.textContent = `(() => {
-    const channel=${JSON.stringify(channel)}, pending=new Map(); let state=${JSON.stringify(config.features.state ? state : {}).replaceAll('<', '\\u003c')}, sequence=0;
+    const channel=${JSON.stringify(channel)}, pending=new Map(), mediaMap=${JSON.stringify(mediaMap).replaceAll('<', '\\u003c')}, touched=new Set();
+    let state=${JSON.stringify(config.features.state ? state : {}).replaceAll('<', '\\u003c')}, sequence=0, lastHeight=0;
     const emit=(type,fields={})=>parent.postMessage({channel,type,...fields},'*');
-    window.ompUI={getState:()=>structuredClone(state),setState:(value)=>{if(!${config.features.state})return; if(value&&typeof value==='object'&&!Array.isArray(value)){state={...state,...value};emit('state',{state});}},sendMessage:(text,context)=>{
-      if(!${config.features.actions}||typeof text!=='string')return;
-      emit('action',{text,context});
-    },call:(capability,args={})=>new Promise((resolve,reject)=>{if(!${config.features.hostCalls})return reject(Error('宿主能力已关闭'));const id=String(++sequence);const timeout=setTimeout(()=>{pending.delete(id);reject(Error('宿主调用超时，可重试'));},30000);pending.set(id,{resolve,reject,timeout});emit('call',{id,capability,args});})};
+    window.ompUI={
+      getState:()=>structuredClone(state),
+      setState:(value)=>{if(!${config.features.state})return;if(value&&typeof value==='object'&&!Array.isArray(value)){state={...state,...value};emit('state',{state});}},
+      sendMessage:(text,context)=>{if(!${config.features.actions}||typeof text!=='string')return;emit('action',{text,context});},
+      mediaUrl:(ref)=>typeof ref==='string'?mediaMap[ref]:undefined,
+      call:(capability,args={})=>new Promise((resolve,reject)=>{if(!${config.features.hostCalls})return reject(Error('宿主能力已关闭'));const id=String(++sequence);const timeout=setTimeout(()=>{pending.delete(id);reject(Error('宿主调用超时，可重试'));},30000);pending.set(id,{resolve,reject,timeout});emit('call',{id,capability,args});})
+    };
     addEventListener('message',event=>{if(event.source!==parent||event.data?.channel!==channel)return;const message=event.data;if(message.type==='result'){const call=pending.get(message.id);if(call){clearTimeout(call.timeout);pending.delete(message.id);message.error?call.reject(Error(message.error)):call.resolve(message.value);}}else if(message.type==='theme'){for(const [name,value]of Object.entries(message.theme))document.documentElement.style.setProperty('--genui-'+name,value);document.documentElement.dataset.motion=message.theme.motion??'rich';}else if(message.type==='verify')verify();});
     addEventListener('error',event=>emit('error',{error:event.message}));addEventListener('unhandledrejection',event=>emit('error',{error:String(event.reason)}));
-    function fields(){if(!${config.features.state})return;document.querySelectorAll('input[name],select[name],textarea[name]').forEach(field=>{if(Object.hasOwn(state,field.name)){if(field.type==='checkbox')field.checked=!!state[field.name];else if(field.type==='radio')field.checked=state[field.name]===field.value;else field.value=String(state[field.name]??'');}});}
-    document.addEventListener('input',event=>{if(!${config.features.state})return;const field=event.target;if(field.name){state[field.name]=field.type==='checkbox'?field.checked:field.value;emit('state',{state});}});
-    document.addEventListener('click',event=>{const image=event.target.closest?.('img');if(image){event.preventDefault();event.stopPropagation();emit('image',{src:image.currentSrc||image.src,alt:image.alt});return;}const link=event.target.closest?.('a[href]');if(link){event.preventDefault();emit('open',{url:link.href});}});document.addEventListener('submit',event=>event.preventDefault());
+    function checkboxCount(name){let n=0;document.querySelectorAll('input[type="checkbox"][name]').forEach(el=>{if(el.name===name)n++;});return n;}
+    function fields(){
+      if(!${config.features.state})return;
+      document.querySelectorAll('input[name],select[name],textarea[name]').forEach(field=>{
+        if(field.type==='file'||touched.has(field.name)||!Object.hasOwn(state,field.name))return;
+        const val=state[field.name];
+        if(field.type==='checkbox'){
+          if(checkboxCount(field.name)>1)field.checked=Array.isArray(val)&&val.includes(field.value);
+          else field.checked=!!val;
+        }else if(field.type==='radio'){
+          field.checked=String(val??'')===field.value;
+        }else if(field.tagName==='SELECT'&&field.multiple){
+          const selected=Array.isArray(val)?val.map(String):[];
+          for(const opt of field.options)opt.selected=selected.includes(opt.value);
+        }else{
+          field.value=String(val??'');
+        }
+      });
+    }
+    function recordField(event){
+      if(!${config.features.state})return;
+      const field=event.target;
+      if(!field||!field.name||field.type==='file'||!field.matches?.('input,select,textarea'))return;
+      touched.add(field.name);
+      if(field.type==='checkbox'){
+        if(checkboxCount(field.name)>1){
+          const checked=[];
+          document.querySelectorAll('input[type="checkbox"][name]').forEach(el=>{if(el.name===field.name&&el.checked)checked.push(el.value);});
+          state[field.name]=checked;
+        }else state[field.name]=field.checked;
+      }else if(field.type==='radio'){
+        if(field.checked)state[field.name]=field.value;
+      }else if(field.tagName==='SELECT'&&field.multiple){
+        state[field.name]=Array.from(field.selectedOptions,opt=>opt.value);
+      }else{
+        state[field.name]=field.value;
+      }
+      emit('state',{state});
+    }
+    document.addEventListener('input',recordField);
+    document.addEventListener('change',recordField);
+    document.addEventListener('click',event=>{const image=event.target.closest?.('img');if(image){event.preventDefault();event.stopPropagation();emit('image',{src:image.currentSrc||image.src,alt:image.alt});return;}const link=event.target.closest?.('a[href]');if(link){event.preventDefault();emit('open',{url:link.href,x:event.clientX,y:event.clientY});}});
+    document.addEventListener('submit',event=>event.preventDefault());
     document.addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&event.target.matches?.('img')){event.preventDefault();event.target.click();}});
-    const resize=()=>emit('height',{height:document.body?.scrollHeight||120});
+    const measure=()=>{
+      const body=document.body;
+      if(!body)return 120;
+      if(!body.children.length)return Math.ceil(body.scrollHeight||120);
+      let bottom=0;
+      for(const el of body.children){
+        const r=el.getBoundingClientRect();
+        if(r.height>0||r.width>0){
+          const margin=parseFloat(getComputedStyle(el).marginBottom)||0;
+          bottom=Math.max(bottom,r.bottom+margin);
+        }
+      }
+      const pad=parseFloat(getComputedStyle(body).paddingBottom)||0;
+      const content=bottom?Math.ceil(bottom+pad):0;
+      return Math.max(1,content||Math.ceil(body.offsetHeight||120));
+    };
+    const resize=()=>{const next=measure();if(Math.abs(next-lastHeight)>=1){lastHeight=next;emit('height',{height:next});}};
     function verify(){const issues=[];if(!document.body.textContent.trim()&&!document.querySelector('img,svg,canvas,input,button,video'))issues.push('界面为空');if(document.body.scrollWidth>innerWidth+2)issues.push('内容横向溢出');document.querySelectorAll('input,select,textarea').forEach(field=>{if(!field.checkValidity())issues.push((field.name||field.type)+' 的输入无效');});emit('verified',{issues});}
-    addEventListener('DOMContentLoaded',()=>{document.querySelectorAll('img').forEach(image=>{image.tabIndex=0;image.setAttribute('role','button');});fields();resize();new ResizeObserver(resize).observe(document.body);emit('ready');${config.features.verify && complete ? 'requestAnimationFrame(()=>requestAnimationFrame(verify));' : ''}});
+    addEventListener('DOMContentLoaded',()=>{
+      document.querySelectorAll('img').forEach(image=>{image.tabIndex=0;image.setAttribute('role','button');});
+      fields();queueMicrotask(fields);setTimeout(fields,0);
+      resize();
+      new ResizeObserver(resize).observe(document.body);
+      new MutationObserver(()=>{document.querySelectorAll('img:not([tabindex])').forEach(image=>{image.tabIndex=0;image.setAttribute('role','button');});resize();}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','style','class']});
+      emit('ready');
+      ${config.features.verify && complete ? 'requestAnimationFrame(()=>requestAnimationFrame(verify));' : ''}
+    });
   })();`;
-  doc.head.insertBefore(bridge, csp.nextSibling);
+  doc.head.insertBefore(bridge, referrer.nextSibling);
   const html = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
   return { html, csp: csp.content, url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}` };
 }

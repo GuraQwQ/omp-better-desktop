@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ChevronRight, Pencil, RotateCcw, X } from 'lucide-react';
+import { ArrowDown, ChevronRight, Network, Pencil, RotateCcw, X } from 'lucide-react';
 import { toolLabel } from './ToolResult';
 import ToolSteps from './ToolSteps';
 import CopyButton from './CopyButton';
@@ -9,10 +9,12 @@ import Collapse from './Collapse';
 import { ToolGenerationRate } from './GenerationRate';
 import { retryMessageIndex } from '../lib/message-actions';
 import { messageText } from '../lib/session-state';
-import { isSessionNotice, isStoppedMessage, projectTranscript, type TranscriptItem } from '../lib/transcript-items';
+import { isSessionNotice, isStoppedMessage, isUserSkill, isUserTurn, projectTranscript, swarmLaunchText, type TranscriptItem } from '../lib/transcript-items';
 import type { Copy as CopyText } from '../lib/i18n';
 import type { ContentBlock, Message } from '../lib/types';
-import { displayUserPrompt } from '../lib/genui-prompt';
+import { displaySkillPrompt, displayUserPrompt } from '../lib/genui-prompt';
+import { native, request } from '../lib/bridge';
+import type { GenUIMedia } from '../lib/genui-media';
 import { collectGenUIRepairs, type GenUIRepairs } from '../lib/genui';
 import type { GenUIConfiguration } from '../lib/genui-config';
 import { selectionMenuPosition } from '../lib/selection-menu';
@@ -29,7 +31,7 @@ import DebugMessage from './DebugMessage';
 import { readQuestionResponse } from '../lib/question-response';
 
 const RichMessage = lazy(() => import('./RichMessage'));
-type GenUIContext = { configuration: GenUIConfiguration; sessionId?: string; sessionKey?: string; cwd: string; language: 'zh' | 'en'; onSend: (text: string) => Promise<void>; reviewMessageIds?: string[]; getReviewSession?: () => Promise<string> };
+type GenUIContext = { configuration: GenUIConfiguration; sessionId?: string; sessionKey?: string; cwd: string; language: 'zh' | 'en'; onSend: (text: string) => Promise<void>; reviewMessageIds?: string[]; getReviewSession?: () => Promise<string>; media?: GenUIMedia[] };
 
 type Activity = { kind: 'compaction' | 'retry'; since: number; attempt?: number; maxAttempts?: number };
 type Row = TranscriptItem | { kind: 'working'; id: string } | { kind: 'plan'; id: string };
@@ -70,8 +72,11 @@ function CollapsedBlock({ block, t, active, stopped, live, onReference }: { bloc
   </details>;
 }
 
-const MessageView = memo(function MessageView({ message, t, disabled, active, live, turn, edit, retry, genui, repairs, onReference, sideQuestionThreads, onSideQuestionThread }: { message: Message; t: CopyText; disabled: boolean; active: boolean; live: boolean; turn?: number; edit?: (message: Message) => void; retry?: () => void; genui?: GenUIContext; repairs?: GenUIRepairs; onReference?: (message: Message, block?: ContentBlock) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
-  const text = message.role === 'user' ? displayUserPrompt(messageText(message)) : messageText(message);
+const MessageView = memo(function MessageView({ message, t, disabled, active, live, turn, edit, retry, genui, repairs, onReference, sideQuestionThreads, onSideQuestionThread, onOpenSwarm }: { message: Message; t: CopyText; disabled: boolean; active: boolean; live: boolean; turn?: number; edit?: (message: Message) => void; retry?: () => void; genui?: GenUIContext; repairs?: GenUIRepairs; onReference?: (message: Message, block?: ContentBlock) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void; onOpenSwarm?: () => void }) {
+  const launch = swarmLaunchText(message);
+  const skill = isUserSkill(message) && typeof message.details?.prompt === 'string' ? displaySkillPrompt(message.details.prompt) : undefined;
+  const user = isUserTurn(message);
+  const text = launch ?? skill ?? (user ? displayUserPrompt(messageText(message)) : messageText(message));
   const stopped = isStoppedMessage(message);
   const notice = isSessionNotice(message);
   if (notice) return <DebugMessage message={message} t={t} />;
@@ -79,26 +84,75 @@ const MessageView = memo(function MessageView({ message, t, disabled, active, li
   const activityOnly = message.role === 'assistant' && !stopped && !message.errorMessage && Array.isArray(message.content) && message.content.length > 0 && message.content.every(block => block?.type === 'thinking' || block?.type === 'toolCall');
   const rich = genui?.configuration.enabled && message.role === 'assistant';
   const renderText = (value: string, key?: number) => {
-    const prompt = message.role === 'user' ? parseReferencedPrompt(displayUserPrompt(value)) : { body: value, references: [] };
-    return <div key={key} className="message-reference-text"><ReferenceCards references={prompt.references} /><div data-reference-kind="text">{rich ? <Suspense fallback={<Markdown text={value} t={t} live={live} />}><RichMessage text={value} id={key === undefined ? message.id : `${message.id}-${key}`} {...genui!} isStreaming={live} repairs={repairs} canReview={!active} autoRepair={genui?.reviewMessageIds?.includes(message.id)} /></Suspense> : <Markdown text={prompt.body} t={t} fileMentions={message.role === 'user'} live={live && message.role === 'assistant'} />}</div></div>;
+    const prompt = user ? parseReferencedPrompt(displayUserPrompt(value)) : { body: value, references: [] };
+    return <div key={key} className="message-reference-text"><ReferenceCards references={prompt.references} /><div data-reference-kind="text">{rich ? <Suspense fallback={<Markdown text={value} t={t} live={live} />}><RichMessage text={value} id={key === undefined ? message.id : `${message.id}-${key}`} {...genui!} isStreaming={live} repairs={repairs} canReview={!active} autoRepair={genui?.reviewMessageIds?.includes(message.id)} /></Suspense> : <Markdown text={prompt.body} t={t} fileMentions={user} live={live && message.role === 'assistant'} />}</div></div>;
   };
-  return <article data-message-id={message.id} className={`message message-${message.role}${activityOnly ? ' message-activity' : ''}${live ? ' is-streaming' : ''}`}>
-    {message.role === 'user' && <div className="message-label">{t.you}</div>}
-    <div className="message-body" data-reference-message-id={message.id}>{response ? <QuestionResponse record={response} t={t} /> : typeof message.content === 'string' ? renderText(message.content) : message.content?.filter(Boolean).map((block, i, blocks) => {
+  return <article data-message-id={message.id} className={`message message-${user ? 'user' : message.role}${activityOnly ? ' message-activity' : ''}${live ? ' is-streaming' : ''}`}>
+    {user && <div className="message-label">{t.you}</div>}
+    <div className="message-body" data-reference-message-id={message.id}>{launch !== undefined ? <>{renderText(launch)}{onOpenSwarm && <button type="button" className="secondary-button swarm-launch-button" onClick={onOpenSwarm}><Network size={14} aria-hidden="true" />{t.agents === '代理' ? '打开 Swarm 面板' : 'Open Swarm panel'}</button>}</> : response ? <QuestionResponse record={response} t={t} /> : typeof message.content === 'string' ? renderText(skill ?? message.content) : message.content?.filter(Boolean).map((block, i, blocks) => {
       if (block.type === 'thinking' || block.type === 'toolCall') return <CollapsedBlock block={block} t={t} active={active} stopped={stopped} live={live && block.type === 'thinking' && i === blocks.length - 1} onReference={onReference ? () => onReference(message, block) : undefined} key={block.id ?? i} />;
       if (block.type === 'image') return block.data ? <ZoomableImage className="message-image" key={i} src={`data:${block.mimeType};base64,${block.data}`} alt={t.addImage} /> : null;
-      return block.text ? renderText(block.text, i) : null;
+      return block.text ? skill !== undefined && blocks.findIndex(value => value.type === 'text') !== i ? null : renderText(skill ?? block.text, i) : null;
     })}</div>
     {(message.errorMessage || stopped) && message.errorMessage !== '__omp.silent_abort__' && <p className="message-error" role="status">{message.errorMessage || (message.stopReason === 'aborted' ? t.stopped : t.error)}</p>}
     {((!activityOnly && (text.trim() || (edit && message.entryId) || retry)) || !!sideQuestionThreads?.length) && <div className="message-actions">{turn ? <span className="turn-label">{t.turnNumber.replace('{n}', String(turn))}</span> : null}{text.trim() && <CopyButton className="copy-message" label={t.copy} doneLabel={t.copied} source={() => text} />}{text.trim() && onReference && <button type="button" className="quiet-button" title={t.quoteMessage} onClick={() => onReference(message)}>{t.quote}</button>}{edit && message.entryId && <button className="icon-button" title={t.editMessage} aria-label={t.editMessage} disabled={disabled} onClick={() => edit(message)}><Pencil size={13} /></button>}{retry && <button className="quiet-button" title={t.retryTurn} disabled={disabled} onClick={retry}><RotateCcw size={13} />{t.retryTurn}</button>}<SideQuestionMarkers threads={sideQuestionThreads} onOpen={onSideQuestionThread} /></div>}
   </article>;
 });
 
-export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true, showDebugMessages = false, messages: source, t, busy, activity, runStartedAt, loadEarlier, loadLater, loadingEarlier = false, onEdit, onRetry, actionsDisabled = false, genui, targetMessageId, onSelection, referenceSource = {}, onReference, sideQuestionThreads, onSideQuestionThread, planCard }: { planCard?: { anchor?: string; element: ReactNode }; restoreKey: string; pinNonce?: number; showTurns?: boolean; showDebugMessages?: boolean; messages: Message[]; t: CopyText; busy: boolean; activity?: Activity; runStartedAt?: number; loadEarlier?: () => void; loadLater?: () => void; loadingEarlier?: boolean; onEdit?: (message: Message) => void; onRetry?: () => void; actionsDisabled?: boolean; genui?: GenUIContext; targetMessageId?: string; onSelection?: (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => void; referenceSource?: ReferenceSource; onReference?: (references: ConversationReference[]) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
+export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true, showDebugMessages = false, messages: source, t, busy, activity, runStartedAt, loadEarlier, loadLater, loadingEarlier = false, onEdit, onRetry, actionsDisabled = false, genui, targetMessageId, onSelection, referenceSource = {}, onReference, sideQuestionThreads, onSideQuestionThread, planCard, onOpenSwarm }: { onOpenSwarm?: () => void; planCard?: { anchor?: string; element: ReactNode }; restoreKey: string; pinNonce?: number; showTurns?: boolean; showDebugMessages?: boolean; messages: Message[]; t: CopyText; busy: boolean; activity?: Activity; runStartedAt?: number; loadEarlier?: () => void; loadLater?: () => void; loadingEarlier?: boolean; onEdit?: (message: Message) => void; onRetry?: () => void; actionsDisabled?: boolean; genui?: GenUIContext; targetMessageId?: string; onSelection?: (text: string, action: 'quote' | 'note' | 'btw', context?: SelectionContext) => void; referenceSource?: ReferenceSource; onReference?: (references: ConversationReference[]) => void; sideQuestionThreads?: SideQuestionThreadSummary[]; onSideQuestionThread?: (id: string) => void }) {
   const [selection, setSelection] = useState<{ text: string; x: number; y: number; context: SelectionContext; sideSource?: SelectionContext['source'] } | null>(null);
   const [selectedEntries, setSelectedEntries] = useState(new Map<string, string>());
   const selectionToolbar = useRef<HTMLDivElement>(null);
   const [selectionPosition, setSelectionPosition] = useState({ left: 0, top: 0 });
+  const [media, setMedia] = useState<GenUIMedia[]>([]);
+  const mediaFetchedAt = useRef(0);
+  const sessionPath = referenceSource.sessionPath;
+  const latestUser = useMemo(() => {
+    for (let index = source.length - 1; index >= 0; index--) if (isUserTurn(source[index])) return source[index].id;
+  }, [source]);
+  const missingMediaKey = useMemo(() => {
+    if (!genui?.configuration.enabled) return '';
+    const known = new Set(media.filter(item => item.token).map(item => item.id));
+    const last = source.at(-1);
+    if (!last || last.role !== 'assistant') return '';
+    const missing: string[] = [];
+    for (const match of messageText(last).matchAll(/omp-media:([a-zA-Z0-9_-]+)/g)) {
+      if (!known.has(match[1]) && !missing.includes(match[1])) missing.push(match[1]);
+    }
+    return missing.join(',');
+  }, [source, media, genui?.configuration.enabled]);
+  useEffect(() => {
+    if (!native || !genui?.configuration.enabled || !sessionPath) {
+      setMedia(previous => previous.length ? [] : previous);
+      return;
+    }
+    let active = true;
+    const load = () => {
+      mediaFetchedAt.current = Date.now();
+      void request('genui.media', { path: sessionPath }).then(items => {
+        if (active) setMedia(previous => JSON.stringify(previous) === JSON.stringify(items) ? previous : items);
+      }).catch(() => {});
+    };
+    load();
+    // 窗口重新可见且超过 45 分钟时刷新媒体 token，避免后端 1 小时注册表过期导致旧图 404。
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - mediaFetchedAt.current > 45 * 60 * 1000) load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { active = false; document.removeEventListener('visibilitychange', onVisible); };
+  }, [genui?.configuration.enabled, sessionPath, latestUser, busy]);
+  useEffect(() => {
+    if (!native || !genui?.configuration.enabled || !sessionPath || !missingMediaKey) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      mediaFetchedAt.current = Date.now();
+      void request('genui.media', { path: sessionPath }).then(items => {
+        if (active) setMedia(previous => JSON.stringify(previous) === JSON.stringify(items) ? previous : items);
+      }).catch(() => {});
+    }, 300);
+    return () => { active = false; clearTimeout(timer); };
+  }, [genui?.configuration.enabled, sessionPath, missingMediaKey]);
+  const genUIContext = useMemo(() => genui ? { ...genui, media } : undefined, [genui, media]);
   const repairs = useMemo(() => genui?.configuration.enabled ? collectGenUIRepairs(source.filter(message => message.role === 'assistant').map(messageText)) : {}, [source, genui?.configuration.enabled]);
   const items = useMemo(() => projectTranscript(source, showDebugMessages, busy), [source, showDebugMessages, busy]);
   const working = busy || !!activity;
@@ -115,7 +169,7 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
   const retryId = source[retryMessageIndex(source)]?.id;
   const liveId = busy ? source.at(-1)?.id : undefined;
   // 轮次号：每条用户消息开启新的一轮，其后的回复属于同一轮；更早的历史还没加载时序号不可靠，所以那时不显示。
-  const turns = useMemo(() => { const map = new Map<string, number>(); let count = 0; for (const message of source) { if (message.role === 'user' && !isSessionNotice(message)) count++; if (count) map.set(message.id, count); } return map; }, [source]);
+  const turns = useMemo(() => { const map = new Map<string, number>(); let count = 0; for (const message of source) { if (isUserTurn(message) && !isSessionNotice(message)) count++; if (count) map.set(message.id, count); } return map; }, [source]);
   const questionMap = useMemo(() => {
     const map = new Map<string, SideQuestionThreadSummary[]>();
     for (const thread of sideQuestionThreads ?? []) {
@@ -276,7 +330,7 @@ export default function Transcript({ restoreKey, pinNonce = 0, showTurns = true,
             const next = rows[item.index + 1];
             const followedByActivity = next?.kind === 'tools' || next?.kind === 'message' && next.message.role === 'assistant' && Array.isArray(next.message.content) && ['thinking', 'toolCall'].includes(next.message.content[0]?.type);
             const rowClass = [row.kind === 'message' && row.message.id === targetMessageId ? 'message-search-target' : '', row.kind === 'message' && row.message.role === 'assistant' && followedByActivity ? 'transcript-before-activity' : ''].filter(Boolean).join(' ');
-            return <div key={item.key} data-index={item.index} className={rowClass || undefined} ref={virtualizer.measureElement} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)` }}>{row.kind === 'tools' ? <ToolSteps messages={row.messages} t={t} active={busy} onReference={onReference ? referenceTool : undefined} canReferenceCall={message => toolCalls.has(message.id) || message.args !== undefined} sideQuestionThreads={questionMap} onSideQuestionThread={onSideQuestionThread} /> : row.kind === 'plan' ? planCard?.element : row.kind === 'working' ? <Working key={activity?.kind ?? 'run'} t={t} activity={activity} runStartedAt={runStartedAt} /> : <MessageView message={row.message} t={t} disabled={busy || actionsDisabled} active={busy} live={row.message.id === liveId} turn={showTurns && !loadEarlier ? turns.get(row.message.id) : undefined} edit={row.message.role === 'user' ? onEdit : undefined} retry={row.message.id === retryId ? onRetry : undefined} genui={genui} repairs={repairs} onReference={onReference ? referenceMessage : undefined} sideQuestionThreads={questionMap.get(row.message.id)} onSideQuestionThread={onSideQuestionThread} />}</div>;
+            return <div key={item.key} data-index={item.index} className={rowClass || undefined} ref={virtualizer.measureElement} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)` }}>{row.kind === 'tools' ? <ToolSteps messages={row.messages} t={t} active={busy} onReference={onReference ? referenceTool : undefined} renderThought={message => <MessageView key={message.id} message={message} t={t} disabled={busy || actionsDisabled} active={busy} live={message.id === liveId} />} canReferenceCall={message => toolCalls.has(message.id) || message.args !== undefined} sideQuestionThreads={questionMap} onSideQuestionThread={onSideQuestionThread} /> : row.kind === 'plan' ? planCard?.element : row.kind === 'working' ? <Working key={activity?.kind ?? 'run'} t={t} activity={activity} runStartedAt={runStartedAt} /> : <MessageView message={row.message} t={t} disabled={busy || actionsDisabled} active={busy} live={row.message.id === liveId} turn={showTurns && !loadEarlier ? turns.get(row.message.id) : undefined} edit={row.message.role === 'user' && swarmLaunchText(row.message) === undefined ? onEdit : undefined} onOpenSwarm={onOpenSwarm} retry={row.message.id === retryId ? onRetry : undefined} genui={genUIContext} repairs={repairs} onReference={onReference ? referenceMessage : undefined} sideQuestionThreads={questionMap.get(row.message.id)} onSideQuestionThread={onSideQuestionThread} />}</div>;
           })}
         </div>
         {loadLater && <button className="quiet-button history-more" disabled={loadingEarlier} onClick={loadLater}>{loadingEarlier ? t.loading : t.loadLater}</button>}

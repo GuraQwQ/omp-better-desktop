@@ -70,3 +70,6 @@
 .genui-switch-option input.capture-switch:checked { background: var(--genui-accent); }
 .genui-switch-option input.capture-switch::before { background: var(--genui-surface); }
 .genui-switch-option input.capture-switch:checked::before { background: var(--genui-on-accent); }
+.genui-media { display: grid; justify-items: start; gap: 6px; margin: 0; }
+.genui-media figcaption { color: var(--genui-muted); font-size: var(--text-small); }
+.genui-drawing { display: block; max-width: 100%; height: auto; }

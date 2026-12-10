@@ -315,6 +315,42 @@ fn snippet(text: &str, query: &str) -> String {
     )
 }
 
+fn strip_desktop_markers(text: &str) -> String {
+    let mut current = text;
+    if let Some((_, rest)) = current
+        .strip_prefix("[omp-desktop-genui-media]\n")
+        .and_then(|value| value.split_once("\n[/omp-desktop-genui-media]\n\n"))
+    {
+        current = rest;
+    }
+    if let Some((_, rest)) = current
+        .strip_prefix("[omp-desktop-genui]\n")
+        .and_then(|value| value.split_once("\n[/omp-desktop-genui]\n\n"))
+    {
+        current = rest;
+    }
+    if let Some(body) = current.strip_suffix("\n[/omp-desktop-genui-action]")
+        && let Some((head, payload)) = body.rsplit_once("\n\n[omp-desktop-genui-action]\n")
+        && serde_json::from_str::<Value>(payload).is_ok()
+    {
+        current = head;
+    }
+    current
+        .lines()
+        .filter(|line| {
+            !line
+                .strip_prefix("[omp-desktop-media] ")
+                .and_then(|value| serde_json::from_str::<Value>(value).ok())
+                .is_some_and(|value| {
+                    value["key"].as_str().is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+                        && value["images"].is_array()
+                        && value["videos"].is_array()
+                })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn search(root: &Path, request: &Value) -> Result<Value, String> {
     let query = text(request, "query")?.trim().to_lowercase();
     if query.is_empty() {
@@ -341,10 +377,7 @@ fn search(root: &Path, request: &Value) -> Result<Value, String> {
                 return;
             }
             let body = visible_text(&message["content"]);
-            let authored = body
-                .strip_prefix("[omp-desktop-genui]\n")
-                .and_then(|prompt| prompt.split_once("\n[/omp-desktop-genui]\n\n"))
-                .map_or(body.as_str(), |(_, prompt)| prompt);
+            let authored = strip_desktop_markers(&body);
             if message["role"] == "user"
                 && authored
                     .strip_prefix("请修复生成式界面 ")
@@ -358,11 +391,11 @@ fn search(root: &Path, request: &Value) -> Result<Value, String> {
             {
                 return;
             }
-            if !body.to_lowercase().contains(&query) {
+            if !authored.to_lowercase().contains(&query) {
                 return;
             }
             if total >= offset && items.len() < limit {
-                items.push(json!({"session":session,"messageId":row["id"],"role":message["role"],"snippet":snippet(&body,&query)}));
+                items.push(json!({"session":session,"messageId":row["id"],"role":message["role"],"snippet":snippet(&authored,&query)}));
             }
             total += 1;
         }) {

@@ -28,9 +28,11 @@ class GenUIView {
   private editRevision = 0;
   private clearedSource?: string;
   private reviewRead?: Promise<void>;
+  private reviewLoadedPersistent = false;
   private reviewAbort?: AbortController;
   private reviewWork?: Promise<void>;
   private measuredHeight?: number;
+  private persistedFingerprint?: string;
   constructor(readonly id: string, readonly continuity: string | undefined, options: Options, private store: GenUIViews, initial: State = {}) {
     this.value = initial; this.options = options;
     this.snapshot = { initialState: initial, lastGood: '', loaded: !options.persistence, error: '', remote: undefined, review: undefined, reviewing: false, reviewError: '' };
@@ -55,19 +57,39 @@ class GenUIView {
       const saved = await this.store.backend.read(this.id);
       if (version !== this.readVersion) return;
       this.revision = saved?.revision ?? null;
-      if (saved) this.value = { ...saved.state, ...this.value };
+      if (saved) {
+        this.value = { ...saved.state, ...this.value };
+        this.persistedFingerprint = this.fingerprint(saved.source, saved.state, saved.configurationKey);
+      } else {
+        this.persistedFingerprint = undefined;
+      }
       this.publish({ initialState: this.value, lastGood: this.snapshot.lastGood || (saved?.configurationKey === this.options.configurationKey ? saved.source : ''), error: '' });
     } catch (error) { if (version === this.readVersion) this.publish({ error: String(error) }); }
     finally { if (version === this.readVersion) this.publish({ loaded: true }); }
+  }
+  private fingerprint(source: string, state: State, configurationKey: string) {
+    return `${configurationKey}\n${source}\n${JSON.stringify(state)}`;
+  }
+  needsSave() {
+    if (!this.options.persistence || !this.snapshot.loaded || this.clearedSource === this.options.source) return false;
+    const source = this.snapshot.lastGood || this.options.source;
+    return this.persistedFingerprint !== this.fingerprint(source, this.value, this.options.configurationKey);
   }
   loadReview() {
     if (!this.options.persistence) {
       if (this.snapshot.review === undefined) this.publish({ review: null });
       return Promise.resolve();
     }
+    if (this.reviewLoadedPersistent) return Promise.resolve();
     return this.reviewRead ??= (this.store.backend.readReview?.(this.id) ?? Promise.resolve(null))
-      .then(review => { if (this.snapshot.review === undefined) this.publish({ review }); })
-      .catch(error => this.publish({ review: null, reviewError: String(error) }));
+      .then(review => {
+        this.reviewLoadedPersistent = true;
+        if (this.snapshot.review === undefined || this.snapshot.review === null) this.publish({ review });
+      })
+      .catch(error => {
+        this.reviewRead = undefined;
+        this.publish({ review: null, reviewError: String(error) });
+      });
   }
   configure(options: Options) {
     if (options.source !== this.options.source) this.editRevision++;
@@ -85,9 +107,9 @@ class GenUIView {
   }
   rendered(source: string) { if (this.snapshot.lastGood !== source) this.publish({ lastGood: source }); }
   refresh() { this.publish({ initialState: { ...this.value } }); }
-  review(revision: string, automatic: boolean, run: (signal: AbortSignal) => Promise<GenUIReviewResult>) {
-    if (this.reviewAbort || automatic && this.snapshot.review?.sourceRevision === revision) return;
-    if (!this.store.claimReview(this.id, revision) && automatic) return;
+  review(revision: string, automatic: boolean, run: (signal: AbortSignal) => Promise<GenUIReviewResult>, reason: 'review' | 'repair' = 'review') {
+    if (this.reviewAbort || automatic && reason === 'review' && this.snapshot.review?.sourceRevision === revision) return;
+    if (automatic && !this.store.claimReview(this.id, revision, reason)) return;
     const controller = this.reviewAbort = new AbortController();
     this.publish({ reviewing: true, reviewError: '' });
     this.reviewWork = run(controller.signal).then(async result => {
@@ -117,8 +139,9 @@ class GenUIView {
     return this.queue;
   }
   save() {
-    if (!this.options.persistence || !this.snapshot.loaded || this.clearedSource === this.options.source) return this.queue;
+    if (!this.needsSave()) return this.queue;
     const epoch = this.epoch, options = this.options, state = { ...this.value }, source = this.snapshot.lastGood || options.source, ready = this.store.ready;
+    const targetFingerprint = this.fingerprint(source, state, options.configurationKey);
     this.writes++;
     this.queue = this.queue.then(async () => {
       if (epoch !== this.epoch) return;
@@ -126,7 +149,7 @@ class GenUIView {
       if (epoch !== this.epoch || !this.options.persistence) return;
       try {
         const saved = await this.store.backend.write({ id: this.id, source, kind: options.kind, state, baseRevision: this.revision, configurationKey: options.configurationKey });
-        if (epoch === this.epoch && saved) { this.revision = saved.revision; this.publish({ error: '' }); }
+        if (epoch === this.epoch && saved) { this.revision = saved.revision; this.persistedFingerprint = targetFingerprint; this.publish({ error: '' }); }
       } catch (error) { if (epoch === this.epoch) this.publish({ error: String(error) }); }
     }).finally(() => { this.writes--; });
     return this.queue;
@@ -147,12 +170,25 @@ class GenUIView {
     await this.queue; await this.store.ready;
     if (epoch !== this.epoch) return;
     this.revision = saved?.revision ?? null;
-    if (restore) this.value = { ...saved?.state };
+    if (restore) {
+      this.value = { ...saved?.state };
+      this.persistedFingerprint = saved ? this.fingerprint(saved.source, saved.state, saved.configurationKey) : undefined;
+    } else {
+      this.persistedFingerprint = undefined;
+    }
     this.publish({ remote: undefined, error: '', ...(restore ? { initialState: this.value } : {}) });
     if (!restore) return this.save();
   }
   cancelQueued() { this.epoch++; this.readVersion++; clearTimeout(this.timer); this.timer = undefined; return this.editRevision; }
-  cleared(editRevision: number) { this.revision = null; this.clearedSource = this.editRevision === editRevision ? this.options.source : undefined; this.publish({ remote: undefined, error: '', loaded: true, review: null, reviewError: '' }); }
+  cleared(editRevision: number) {
+    this.revision = null;
+    this.persistedFingerprint = undefined;
+    this.reviewRead = undefined;
+    this.reviewLoadedPersistent = false;
+    this.clearedSource = this.editRevision === editRevision ? this.options.source : undefined;
+    if (this.editRevision === editRevision) this.value = {};
+    this.publish({ initialState: { ...this.value }, lastGood: '', remote: undefined, error: '', loaded: true, review: null, reviewError: '' });
+  }
   clearFailed(error: unknown) { this.publish({ loaded: true, error: String(error) }); }
 }
 
@@ -162,8 +198,8 @@ export class GenUIViews {
   private clearing?: Promise<{ cleared: number }>;
   ready: Promise<unknown> = Promise.resolve();
   constructor(readonly backend: Backend) {}
-  claimReview(id: string, revision: string) {
-    const key = `${id}\n${revision}`;
+  claimReview(id: string, revision: string, reason: 'review' | 'repair' = 'review') {
+    const key = `${reason}\n${id}\n${revision}`;
     if (this.reviewAttempts.has(key)) return false;
     this.reviewAttempts.add(key);
     if (this.reviewAttempts.size > 2048) this.reviewAttempts.delete(this.reviewAttempts.values().next().value!);

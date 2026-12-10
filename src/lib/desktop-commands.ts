@@ -148,7 +148,9 @@ export interface DesktopCommands {
   'genui.clear': Command<Empty, { cleared: number }>;
   'genui.call': Command<Cwd & { capability: string; args: Record<string, unknown> }, Json>;
   'genui.document': Command<{ html: string; csp: string }, { token: string }>;
+  'genui.asset': Command<{ name: string; contentType: string; body: string }, { name: string }>;
   'genui.document.release': Command<{ token: string }, null>;
+  'genui.media': Command<{ path: string }, import('./genui-media').GenUIMedia[]>;
 }
 
 export type DesktopCommand = keyof DesktopCommands;

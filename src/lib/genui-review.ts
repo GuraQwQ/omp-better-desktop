@@ -12,20 +12,25 @@ export interface GenUIReviewResult { sourceRevision: string; source: string | nu
 const assistantText = (content: Message['content']) => typeof content === 'string' ? [content]
   : Array.isArray(content) ? content.filter((part): part is ContentBlock & { text: string } => part?.type === 'text' && typeof part.text === 'string').map(part => part.text) : [];
 
-export async function reviewGenUI(sessionId: string, kind: GenUIKind, source: string, index: number, hasErrors: boolean, signal: AbortSignal, locate = false): Promise<GenUIReviewResult> {
+export async function reviewGenUI(sessionId: string, kind: GenUIKind, source: string, index: number, errors: string[] | boolean, signal: AbortSignal, locate = false, vector = false): Promise<GenUIReviewResult> {
   const id = crypto.randomUUID();
-  const language = kind === 'html' ? 'genui-html' : 'openui';
+  const language = vector ? 'genui-svg' : kind === 'html' ? 'genui-html' : 'openui';
   let turn = 0;
   if (locate) {
     const { messages } = await rpc<{ messages: Message[] }>(sessionId, 'get_messages');
     const answers = messages.filter(message => message.role === 'assistant').reverse();
-    turn = answers.findIndex(message => assistantText(message.content).flatMap(text => extractGenUIBlocks(text)).some(block => block.kind === kind && block.source === source));
+    const matches = (block: { kind: GenUIKind; vector?: boolean; source: string }) => block.kind === kind && Boolean(block.vector) === vector && block.source === source;
+    turn = answers.findIndex(message => assistantText(message.content).flatMap(text => extractGenUIBlocks(text)).some(matches));
     if (turn < 0) throw Error('当前模型上下文中没有可复查的界面源码。');
-    index = assistantText(answers[turn].content).flatMap(text => extractGenUIBlocks(text)).findIndex(block => block.kind === kind && block.source === source);
+    index = assistantText(answers[turn].content).flatMap(text => extractGenUIBlocks(text)).findIndex(matches);
   }
+  const errorList = Array.isArray(errors) ? errors.map(item => item.trim()).filter(Boolean) : [];
+  const hasErrors = Array.isArray(errors) ? errorList.length > 0 : errors;
+  // 控制错误摘要总长度，保证整条复查提示稳妥落在扩展 4096 字符上限内。
+  const errorDetail = errorList.length ? `桌面已发现以下渲染问题：\n${errorList.slice(0, 8).map(item => `- ${item.slice(0, 240)}`).join('\n')}` : '';
   const prompt = [
     `复查倒数第 ${turn + 1} 条助手回复中，按出现顺序计数的第 ${index + 1} 个生成式界面（类型 ${language}）。从已有对话读取源码。`,
-    hasErrors ? '桌面已发现渲染错误。' : '请核对组件或脚本的语法、布局和交互。',
+    errorDetail || (hasErrors ? '桌面已发现渲染错误。' : '请核对组件或脚本的语法、布局和交互。'),
     `若需修复，保留已有功能和字段名，只输出一个完整的 ${language} 代码围栏。若现有界面无需修改，只回复 UNCHANGED。若当前上下文没有这段源码，只回复 UNAVAILABLE。`,
   ].join('\n');
   const control = (data: object) => rpc<{ agentInvoked?: boolean }>(sessionId, 'prompt', { message: `/${genUIReviewCommand} ${JSON.stringify({ id, ...data })}` });
@@ -66,7 +71,7 @@ export async function reviewGenUI(sessionId: string, kind: GenUIKind, source: st
     if (reply === 'UNCHANGED') return { sourceRevision, source: null };
     if (reply === 'UNAVAILABLE') throw new Error('当前模型上下文中没有可复查的界面源码。');
     const [block, extra] = extractGenUIBlocks(reply);
-    if (!block?.complete || !block.source.trim() || block.kind !== kind || extra) throw new Error('模型未返回完整的界面修复结果。');
+    if (!block?.complete || !block.source.trim() || block.kind !== kind || Boolean(block.vector) !== vector || extra) throw new Error('模型未返回完整的界面修复结果。');
     return { sourceRevision, source: block.source };
   } finally {
     clearTimeout(timeout); stop();
@@ -93,7 +98,7 @@ export function reviewCompletedGenUI(session: SessionView, configuration: unknow
       if (!config.features.autoReview) continue;
       const viewId = `${text.id}-genui-${block.index}`;
       const view = genUIViews.open(`${key}:${viewId}`, { ...block, configurationKey: genUIRuntimeConfigurationKey(config), persistence: config.features.persistence, state: config.features.state }, `${session.id}:${viewId}`);
-      void view.loadReview().then(() => view.review(genUIRevision(block.source), true, signal => reviewGenUI(session.id, block.kind, block.source, block.index, false, signal, true)));
+      void view.loadReview().then(() => view.review(genUIRevision(block.source), true, signal => reviewGenUI(session.id, block.kind, block.source, block.index, false, signal, true, Boolean(block.vector)), 'review'));
     }
   }
   return reviewed;

@@ -9,7 +9,7 @@ const actionMarker = '\n\n[omp-desktop-genui-action]\n';
 const actionEnd = '\n[/omp-desktop-genui-action]';
 export function genUIActionMessage(text: string, context: unknown) {
   if (context == null || typeof context === 'object' && !Object.keys(context).length) return text;
-  return `${text}${actionMarker}${JSON.stringify(context)}${actionEnd}`;
+  try { return `${text}${actionMarker}${JSON.stringify(context)}${actionEnd}`; } catch { return text; }
 }
 export function displayGenUIAction(text: string) {
   const index = text.lastIndexOf(actionMarker);
@@ -22,7 +22,7 @@ export function displayGenUIAction(text: string) {
   }
   return text;
 }
-export interface GenUIBlock { kind: GenUIKind; source: string; index: number; start: number; end: number; complete: boolean; previous?: GenUIBlock }
+export interface GenUIBlock { kind: GenUIKind; vector?: boolean; source: string; index: number; start: number; end: number; complete: boolean; previous?: GenUIBlock }
 export type GenUIRepairs = Record<string, GenUIBlock>;
 export function collectGenUIRepairs(texts: Iterable<string>): GenUIRepairs {
   const repairs: GenUIRepairs = {};
@@ -37,20 +37,21 @@ export function extractGenUIBlocks(text: string): GenUIBlock[] {
   const blocks: GenUIBlock[] = [];
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   let offset = 0;
-  let fence: { marker: string; length: number; kind?: GenUIKind; start: number; content: number } | undefined;
+  let fence: { marker: string; length: number; kind?: GenUIKind; vector?: boolean; start: number; content: number } | undefined;
   for (const line of lines) {
     const opening = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
     if (!fence && opening) {
-      const language = opening[2].trim().toLowerCase();
-      const kind = ['openui', 'openui-lang'].includes(language) ? 'openui' : ['genui-html', 'generative-html'].includes(language) ? 'html' : undefined;
-      fence = { marker: opening[1][0], length: opening[1].length, kind, start: offset, content: offset + line.length };
+      if (opening[1][0] === '`' && opening[2].includes('`')) { offset += line.length; continue; }
+      const language = (opening[2].trim().split(/\s+/, 1)[0] ?? '').toLowerCase();
+      const kind = ['openui', 'openui-lang'].includes(language) ? 'openui' : ['genui-html', 'generative-html', 'genui-svg'].includes(language) ? 'html' : undefined;
+      fence = { marker: opening[1][0], length: opening[1].length, kind, vector: language === 'genui-svg', start: offset, content: offset + line.length };
     } else if (fence && new RegExp(`^ {0,3}${fence.marker}{${fence.length},}\\s*$`).test(line)) {
-      if (fence.kind) blocks.push({ kind: fence.kind, source: text.slice(fence.content, offset).replace(/\r?\n$/, ''), index: blocks.length, start: fence.start, end: offset + line.length, complete: true });
+      if (fence.kind) blocks.push({ kind: fence.kind, vector: fence.vector, source: text.slice(fence.content, offset).replace(/\r?\n$/, ''), index: blocks.length, start: fence.start, end: offset + line.length, complete: true });
       fence = undefined;
     }
     offset += line.length;
   }
-  if (fence?.kind) blocks.push({ kind: fence.kind, source: text.slice(fence.content), index: blocks.length, start: fence.start, end: text.length, complete: false });
+  if (fence?.kind) blocks.push({ kind: fence.kind, vector: fence.vector, source: text.slice(fence.content), index: blocks.length, start: fence.start, end: text.length, complete: false });
   return blocks;
 }
 
@@ -75,7 +76,31 @@ export function resolveGenUIRepair(original: GenUIBlock, latest?: GenUIBlock): G
   return current === original ? undefined : current;
 }
 
-export function safeGenUIUrl(value: unknown, allowImageData = false): string | undefined {
+export function safeGenUIUrl(value: unknown, allowImageData = false, allowGenUI = false): string | undefined {
   if (typeof value !== 'string') return undefined;
-  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) || allowImageData && /^data:image\//i.test(value) ? url.href : undefined; } catch { return undefined; }
+  try {
+    const url = new URL(value);
+    return ['https:', 'http:'].includes(url.protocol)
+      || allowGenUI && url.protocol === 'genui:'
+      || allowImageData && /^data:image\//i.test(value)
+      ? url.href : undefined;
+  } catch { return undefined; }
+}
+
+export function isCurrencyDollarMatch(raw: string, after: string): boolean {
+  const inner = raw.slice(1, -1);
+  return /^\$\d/.test(raw) && /\d/.test(after) && !/[\\=^_]/.test(inner);
+}
+
+export function hasGenUIMath(source: string, html = false): boolean {
+  const text = html ? source.replace(/<(script|style|code|pre)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ') : source;
+  if (/(?<!\\)(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\))/.test(text)) return true;
+  for (const match of text.matchAll(/(?<!\\)\$(?!\$)((?:\\.|[^$\n])+?)\$/g)) {
+    const raw = match[0], inner = match[1];
+    const after = text[(match.index ?? 0) + raw.length] ?? '';
+    if (isCurrencyDollarMatch(raw, after)) continue;
+    if (inner.startsWith('{') && !/[\\=^_]/.test(inner)) continue;
+    return true;
+  }
+  return false;
 }

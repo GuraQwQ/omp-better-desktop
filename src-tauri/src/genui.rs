@@ -57,6 +57,50 @@ fn documents() -> &'static Mutex<HashMap<String, HtmlDocument>> {
     static DOCUMENTS: OnceLock<Mutex<HashMap<String, HtmlDocument>>> = OnceLock::new();
     DOCUMENTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
+fn assets() -> &'static Mutex<HashMap<String, (String, String)>> {
+    static ASSETS: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
+    ASSETS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn publish_asset(request: &Value) -> Result<Value, String> {
+    let name = text(request, "name")?;
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    {
+        return Err("无效的资产名称。".into());
+    }
+    let content_type = text(request, "contentType")?;
+    tauri::http::HeaderValue::from_str(content_type).map_err(|error| error.to_string())?;
+    let body = text(request, "body")?;
+    let mut store = assets().lock().map_err(|error| error.to_string())?;
+    if !store.contains_key(name) && store.len() >= 16 {
+        return Err("资产数量已达上限。".into());
+    }
+    store.insert(name.into(), (content_type.into(), body.into()));
+    Ok(json!({"name": name}))
+}
+pub fn asset_response(name: &str) -> tauri::http::Response<Vec<u8>> {
+    let found = assets()
+        .lock()
+        .ok()
+        .and_then(|store| store.get(name).cloned());
+    match found {
+        Some((content_type, body)) => tauri::http::Response::builder()
+            .status(200)
+            .header("Content-Type", content_type)
+            .header("Content-Security-Policy", "default-src 'none'")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "private, max-age=3600")
+            .body(body.into_bytes())
+            .unwrap(),
+        None => tauri::http::Response::builder()
+            .status(404)
+            .body(Vec::new())
+            .unwrap(),
+    }
+}
 fn publish_document(request: &Value) -> Result<Value, String> {
     let csp = text(request, "csp")?;
     tauri::http::HeaderValue::from_str(csp).map_err(|error| error.to_string())?;
@@ -194,7 +238,9 @@ fn capability(cwd: &Path, request: &Value, config: &Value) -> Result<Value, Stri
             let mut items = Vec::new();
             let mut truncated = false;
             for entry in ignore::WalkBuilder::new(&cwd).follow_links(false).build() {
-                let entry = entry.map_err(|error| error.to_string())?;
+                let Ok(entry) = entry else {
+                    continue;
+                };
                 if entry.file_type().is_some_and(|kind| kind.is_file()) {
                     if items.len() == 1000 {
                         truncated = true;
@@ -242,7 +288,14 @@ pub fn execute(root: &Path, request: &Value) -> Result<Value, String> {
             return Ok(json!({"cleared":0}));
         }
         let connection = database(root)?;
-        let count = connection
+        let count: usize = connection
+            .query_row(
+                "SELECT COUNT(*) FROM documents WHERE id NOT LIKE 'review:%'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        connection
             .execute("DELETE FROM documents", [])
             .map_err(|error| error.to_string())?;
         connection
@@ -262,6 +315,15 @@ pub fn execute(root: &Path, request: &Value) -> Result<Value, String> {
             return Err("HTML 文档已关闭。".into());
         }
         return publish_document(request);
+    }
+    if operation == "genui.asset" {
+        if config["features"]["html"].as_bool() == Some(false) {
+            return Err("HTML 文档已关闭。".into());
+        }
+        return publish_asset(request);
+    }
+    if operation == "genui.media" {
+        return crate::genui_media::catalog(root, Path::new(text(request, "path")?));
     }
     if operation == "genui.call" {
         return capability(Path::new(text(request, "cwd")?), request, &config);
@@ -370,13 +432,31 @@ mod tests {
             )
             .is_err()
         );
-        execute(&root, &json!({"type":"genui.clear"})).unwrap();
+        execute(&root, &json!({"type":"genui.review.save","id":"view","sourceRevision":"1-a","source":null})).unwrap();
+        let cleared = execute(&root, &json!({"type":"genui.clear"})).unwrap();
+        assert_eq!(cleared["cleared"], 1);
         assert!(
             execute(&root, &json!({"type":"genui.get","id":"view"}))
                 .unwrap()
                 .is_null()
         );
+        assert!(
+            execute(&root, &json!({"type":"genui.review.get","id":"view"}))
+                .unwrap()
+                .is_null()
+        );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_assets_are_validated_and_served() {
+        publish_asset(&json!({"name":"katex.js","contentType":"text/javascript; charset=utf-8","body":"window.k=1;"})).unwrap();
+        let response = asset_response("katex.js");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["Content-Type"], "text/javascript; charset=utf-8");
+        assert_eq!(String::from_utf8(response.into_body()).unwrap(), "window.k=1;");
+        assert_eq!(asset_response("missing.js").status(), 404);
+        assert!(publish_asset(&json!({"name":"../evil.js","contentType":"text/javascript","body":""})).is_err());
     }
 
     #[test]

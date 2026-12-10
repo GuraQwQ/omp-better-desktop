@@ -217,7 +217,11 @@ fn index(path: &Path) -> Result<Arc<SessionIndex>, String> {
     let messages = branch
         .iter()
         .copied()
-        .filter(|&row| rows[row]["type"] == "message")
+        .filter(|&row| {
+            rows[row]["type"] == "message"
+                || rows[row]["type"] == "custom_message"
+                    && matches!(rows[row]["customType"].as_str(), Some("desktop-swarm-launch" | "desktop-swarm-delivery" | "skill-prompt"))
+        })
         .collect();
     let stats = session_stats(path, &rows, &branch);
     let header = rows.iter().find(|row| row["type"] == "session");
@@ -401,7 +405,11 @@ fn message_range(index: &SessionIndex, start: usize, end: usize) -> Vec<Value> {
         .iter()
         .map(|&row| {
             let row = &index.rows[row];
-            let mut message = row["message"].clone();
+            let mut message = if row["type"] == "custom_message" {
+                json!({"role":"custom","content":row["content"],"customType":row["customType"],"details":row["details"],"attribution":row["attribution"]})
+            } else {
+                row["message"].clone()
+            };
             message["id"] = row["id"].clone();
             if message.get("timestamp").is_none() {
                 message["timestamp"] = row["timestamp"].clone();
@@ -423,6 +431,23 @@ pub fn visit_messages(
         visit(&row["message"], row);
     }
     Ok(())
+}
+
+pub fn media_image(root: &Path, path: &Path, entry: &str, block: usize) -> Result<Option<String>, String> {
+    let path = session_path(root, path)?;
+    let index = index(&path)?;
+    Ok(index.messages.iter().map(|&position| &index.rows[position]).find(|row| row["id"] == entry)
+        .and_then(|row| {
+            let content = if row["customType"] == "skill-prompt" && row["attribution"] == "user" {
+                &row["content"]
+            } else if row["message"]["role"] == "user" && row["message"]["synthetic"] != true {
+                &row["message"]["content"]
+            } else {
+                return None;
+            };
+            let image = content.as_array()?.get(block)?;
+            (image["type"] == "image").then(|| image["data"].as_str()).flatten().map(str::to_owned)
+        }))
 }
 
 pub fn locate(root: &Path, path: &Path, id: &str, limit: usize) -> Result<Value, String> {

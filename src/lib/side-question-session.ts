@@ -17,7 +17,7 @@ interface Context {
   cancel: Cancel;
 }
 interface Pending {
-  id: string; threadId: string; generation: number; prompt: string; versions: Edits;
+  id: string; threadId: string; generation: number; prompt: string; versions: Edits; direct?: boolean;
   nativeId?: string; runtimeId?: string; turnIndex: number; acknowledged: boolean; terminal: boolean; cancelRequested: boolean; cancel: Cancel;
 }
 interface Snapshot {
@@ -122,7 +122,7 @@ export class SideQuestionSession {
     } catch (error) { this.publish({ loadError: message(error) }); }
   }
   private restore(thread: SideQuestionThread, record: SideQuestionRecord, job: Pending) {
-    if (thread.generation !== job.generation) return thread;
+    if (job.direct || thread.generation !== job.generation) return thread;
     const edit = this.versions(thread.id);
     return { ...thread, draft: edit.draft === job.versions.draft ? record.question : thread.draft, quote: edit.quote === job.versions.quote ? record.quote : thread.quote, attachments: edit.attachments === job.versions.attachments ? record.attachments ?? [] : thread.attachments };
   }
@@ -177,30 +177,34 @@ export class SideQuestionSession {
     catch (error) { this.publish({ error: message(error) }); }
   }
   cancelPreparation = () => { if (this.preparation) { this.preparation = undefined; this.publish({ preparing: false, busy: !!this.pending }); } };
-  async ask() {
+  async ask(overrideText?: string) {
     if (!this.snapshot.ready || this.snapshot.busy || !this.context) return;
     const thread = this.current, context = this.context;
-    if (!thread.draft.trim()) return;
+    const direct = overrideText !== undefined;
+    const questionText = direct ? overrideText : thread.draft;
+    if (!questionText.trim()) return;
     if (this.snapshot.state.threads.some(item => item.records.some(record => record.status === 'running'))) { await this.refresh(); return; }
     const id = crypto.randomUUID(), now = Date.now(), versions = { ...this.versions(thread.id) };
     const preparation = { threadId: thread.id }; this.preparation = preparation; this.publish({ busy: true, preparing: true, error: '' });
+    const attachments = direct ? [] : thread.attachments;
+    const quote = direct ? '' : thread.quote;
     let payload: Awaited<ReturnType<typeof backend.prepare>>;
     try {
-      const text = thread.quote ? `旁问材料：\n${thread.quote}\n\n${thread.draft}` : thread.draft;
-      payload = await this.transport.prepare({ message: text, attachments: thread.attachments });
+      const text = quote ? `旁问材料：\n${quote}\n\n${questionText}` : questionText;
+      payload = await this.transport.prepare({ message: text, attachments });
     } catch (error) { if (this.preparation === preparation) { this.publish({ error: message(error) }); this.cancelPreparation(); } return; }
     if (this.preparation !== preparation || this.current.id !== thread.id || this.current.generation !== thread.generation) {
       if (this.preparation === preparation) this.cancelPreparation();
       return;
     }
     this.preparation = undefined;
-    const job: Pending = { id, threadId: thread.id, generation: thread.generation, versions, prompt: payload.message.trim(), turnIndex: 0, acknowledged: false, terminal: false, cancelRequested: false, cancel: async (_record, runtimeId) => {
+    const job: Pending = { id, threadId: thread.id, generation: thread.generation, versions, direct, prompt: payload.message.trim(), turnIndex: 0, acknowledged: false, terminal: false, cancelRequested: false, cancel: async (_record, runtimeId) => {
       if (!runtimeId) return { cancelled: false };
       await rpc(runtimeId, 'abort');
       return { cancelled: true };
     } };
     this.pending = job; this.publish({ preparing: false });
-    this.patch(thread.id, item => ({ ...item, records: [...item.records, { id, nativeId: job.nativeId, runtimeId: job.runtimeId, turnIndex: job.turnIndex, question: thread.draft, quote: thread.quote, attachments: thread.attachments, warnings: payload.warnings ?? [], answer: '', status: 'running', createdAt: now, updatedAt: now }], updatedAt: now }));
+    this.patch(thread.id, item => ({ ...item, records: [...item.records, { id, nativeId: job.nativeId, runtimeId: job.runtimeId, turnIndex: job.turnIndex, question: questionText, quote, attachments, warnings: payload.warnings ?? [], answer: '', status: 'running', createdAt: now, updatedAt: now }], updatedAt: now }));
     try {
       const main = await context.openMain();
       const opened = await openSideRuntime(main, thread, context.preferences.sideQuestionTools ?? 'none');
@@ -228,7 +232,7 @@ export class SideQuestionSession {
       this.patch(thread.id, item => {
         const edits = this.versions(thread.id);
         return { ...item, records: item.records.map(record => record.id === id ? { ...record, answer, status, error, toolMessages, metrics: { ...record.metrics, ...metrics }, updatedAt: Date.now() } : record),
-          ...(status === 'complete' && item.generation === job.generation ? { draft: edits.draft === versions.draft ? '' : item.draft, quote: edits.quote === versions.quote ? '' : item.quote, attachments: edits.attachments === versions.attachments ? [] : item.attachments } : {}) };
+          ...(!direct && status === 'complete' && item.generation === job.generation ? { draft: edits.draft === versions.draft ? '' : item.draft, quote: edits.quote === versions.quote ? '' : item.quote, attachments: edits.attachments === versions.attachments ? [] : item.attachments } : {}) };
       });
     } catch (error) {
       if (job.terminal && this.pending !== job) return;

@@ -18,7 +18,7 @@ export const GENUI_COMPONENTS: GenUIComponent[] = [
   { name: 'Card', group: 'layout', label: '卡片', labelEn: 'Card', fields: [field('children', 'children'), field('title', 'string', true)] },
   { name: 'Box', group: 'layout', label: '容器', labelEn: 'Container', fields: [field('children', 'children'), field('padding', 'number', true)] },
   { name: 'Tabs', group: 'layout', label: '标签页', labelEn: 'Tabs', fields: [field('name', 'string'), field('labels', 'strings'), field('children', 'children'), field('value', 'reactiveNumber', true)] },
-  { name: 'Accordion', group: 'layout', label: '折叠区', labelEn: 'Accordion', fields: [field('name', 'string'), field('label', 'string'), field('children', 'children'), field('value', 'reactiveBoolean', true)] },
+  { name: 'Accordion', group: 'layout', label: '折叠区', labelEn: 'Accordion', fields: [field('name', 'string'), field('label', 'string'), field('children', 'componentOrList'), field('value', 'reactiveBoolean', true)] },
   { name: 'Divider', group: 'layout', label: '分隔线', labelEn: 'Divider', fields: [] },
   { name: 'Spacer', group: 'layout', label: '间距', labelEn: 'Spacing', fields: [field('size', 'number', true)] },
   { name: 'Title', group: 'text', label: '标题', labelEn: 'Heading', fields: [field('text', 'string'), field('level', 'number', true)] },
@@ -45,7 +45,8 @@ export const GENUI_COMPONENTS: GenUIComponent[] = [
   { name: 'PieChart', group: 'charts', label: '饼图', labelEn: 'Pie chart', fields: [field('labels', 'strings'), field('values', 'numbers'), field('title', 'string', true)] },
   { name: 'Map', group: 'maps', label: '地图', labelEn: 'Map', fields: [field('longitude', 'number'), field('latitude', 'number'), field('zoom', 'number', true), field('label', 'string', true)] },
   { name: 'Math', group: 'math', label: '公式', labelEn: 'Formula', fields: [field('expression', 'string'), field('display', 'boolean', true)] },
-  { name: 'Image', group: 'media', label: '图片', labelEn: 'Image', fields: [field('url', 'string'), field('alt', 'string')] },
+  { name: 'Image', group: 'media', label: '图片', labelEn: 'Image', fields: [field('url', 'string'), field('alt', 'string'), field('source', 'string', true)] },
+  { name: 'Svg', group: 'media', label: 'SVG 绘图', labelEn: 'SVG drawing', fields: [field('markup', 'string'), field('alt', 'string')] },
   { name: 'Video', group: 'media', label: '视频', labelEn: 'Video', fields: [field('url', 'string'), field('title', 'string')] },
   { name: 'Audio', group: 'media', label: '音频', labelEn: 'Audio', fields: [field('url', 'string'), field('title', 'string')] },
 ];
@@ -110,14 +111,19 @@ export function buildGenUIInstructions(value: unknown): string {
   const lines = [GENUI_USAGE[config.usage].instruction, '生成式界面使用 openui 代码围栏输出 OpenUI Lang。', 'OpenUI 由 root = Component(...) 开始，每个语句独立一行。位置参数严格按以下签名排列，可引用其他语句名。'];
   for (const component of components) lines.push(`${component.name}(${exposedGenUIFields(component, config).map(prop => `${prop.name}${prop.optional ? '?' : ''}:${prop.type}`).join(', ')})`);
   if (components.some(component => component.name === 'Tabs')) lines.push('Tabs的labels与children按相同顺序对应，value为从0开始的选中项；切换标签页保留各页输入。');
-  if (components.some(component => component.name === 'Accordion')) lines.push('Accordion的value是是否展开；将较长的辅助内容放入折叠区。');
+  if (components.some(component => component.name === 'Accordion')) lines.push('Accordion 的 children 可传单个组件或组件列表，value 表示初始是否展开。例如 Accordion("sources", "资料", [Link("原文", "https://example.org")], false)。');
   if (components.some(component => component.name === 'SwitchGroup')) lines.push('SwitchGroup的value为已开启选项的字符串数组，各选项可独立切换。');
   if (components.some(component => component.name === 'Slider')) lines.push('Slider的value可为单个数值或[起点,终点]；step设置步长，默认为1；最大值始终可选，最后一段可以小于step，范围端点不能交叉。');
-  if (config.features.state) lines.push('本地状态用 $变量声明并传入 reactive 参数；例如 $name = ""，input = Input("name", "姓名", $name)。');
+  if (config.features.state) lines.push('本地状态用 $变量声明并传入 reactive 参数；普通组件名称不带 $。例如 $name = ""，input = Input("name", "姓名", $name)。');
   if (config.features.actions) lines.push('按钮动作可用 @ToAssistant("用户意图", {字段名: 值})，第二个参数只提供执行该动作需要的数据。需要提交表单时，显式传递所需字段。');
   if (config.features.state) lines.push('本地变量可使用 @Set($变量, 值) 与 @Reset($变量)，按钮点击只在本地更新。');
   if (config.features.hostCalls) for (const capability of GENUI_CAPABILITIES.filter(item => config.capabilities.includes(item.name))) lines.push(`data = Query("${capability.name}", ${capability.args}, 默认值) 读取宿主数据，可用 @Run(data) 按需重新读取。`);
   if (config.features.html) lines.push('需要自由 HTML/CSS/SVG 时，使用 genui-html 代码围栏。文档继承语义颜色 CSS 变量。');
+  if (config.features.html || components.some(component => ['Image', 'Video'].includes(component.name))) lines.push('把会话媒体清单中的 omp-media: 标识直接用于 Image、Video 或 HTML 的 img/video src。不要把原始文件地址、Base64 或临时地址写进源码。');
+  if (config.features.html || components.some(component => component.name === 'Image' || component.name === 'Link')) lines.push('需要真实外部资料时，先用已启用的网页搜索或浏览器工具找出处，打开原页面核对链接。图片使用已核对的 HTTPS 图片直链（可从原页 img/srcset 或 og:image 获取，相对地址基于原页网址解析）；用 Image 第三个参数或 HTML 图注链接标出来源页面。无法验证直链时只保留已核对的来源链接。');
+  if (config.features.html || components.some(component => component.name === 'Svg')) lines.push('几何插图、流程图和原创示意图可写自包含 SVG，提供 viewBox、可读标签和 alt 或 title，适配窄宽度。');
+  if (config.features.html) lines.push('独立绘图用 genui-svg 围栏；需要随组件状态实时变动的绘图用 genui-html 内嵌 SVG。');
+  if (components.some(component => component.name === 'Svg')) lines.push('OpenUI 绘图使用 Svg("完整 SVG 源码", "替代文本")。');
   if (config.features.html && config.features.scripts) {
     lines.push('HTML 脚本在源码结束后执行，使用内联 script；绑定事件使用 addEventListener。');
     if (config.features.state) lines.push('通过 window.ompUI.getState()/setState(对象) 更新本地字段，表单通过 name 属性恢复输入。');
