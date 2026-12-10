@@ -1,9 +1,9 @@
-import { lazy, Suspense, useState } from 'react';
-import { Check, ChevronRight, CircleHelp, Clock3, FileCode, FileDiff, FileText, LoaderCircle, Minus, Plug, Square, TerminalSquare, X } from 'lucide-react';
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
+import { Check, ChevronRight, CircleHelp, Clock3, FileCode, FileDiff, FileText, LoaderCircle, Minus, Network, Plug, Square, TerminalSquare, X } from 'lucide-react';
 import { messageText } from '../lib/session-state';
 import { taskAgents, agentStatus, focusAgent, terminalAgent } from '../lib/agents-state';
 import { toolFailed } from '../lib/transcript-items';
-import { isMcpToolName, mcpIdentity, mcpTitle, mountedMcpCalls, readStreamedToolArguments, toolDetails, toolMcpTitle } from '../lib/tool-display';
+import { isMcpToolName, isSwarmTool, mcpIdentity, mcpTitle, mountedMcpCalls, readStreamedToolArguments, toolDetails, toolMcpTitle } from '../lib/tool-display';
 import { thinkflowReceipt, thinkflowStatusText } from '../lib/thinkflow-display';
 import { ToolGenerationRate } from './GenerationRate';
 import FileName from './FileName';
@@ -24,6 +24,7 @@ const text = (value: unknown): string => typeof value === 'string' ? value : '';
 const MarkdownBody = lazy(() => import('./MarkdownBody'));
 export const toolLabel = (name: string | undefined, t: Copy): string => {
   if (isMcpToolName(name)) return 'MCP';
+  if (isSwarmTool(name)) return t.agents === '代理' ? '协作' : 'Swarm';
   switch (name) {
     case 'read': return t.toolRead;
     case 'edit':
@@ -39,13 +40,32 @@ const toolArgs = (message: Message) => message.argumentsText ? { ...record(messa
 const toolPath = (details: Json, args: Json) => text(details.resolvedPath) || text(details.finalUrl) || text(details.url) || text(details.path) || text(args.path) || text(args.file_path);
 const isEdit = (name?: string) => name === 'edit' || name === 'ast_edit';
 
-function Output({ value, t, diff = false, numberAt }: { value: string; t: Copy; diff?: boolean; numberAt?: (index: number) => number | null | undefined }) {
+function Output({ value, t, diff = false, numberAt, streaming = false }: { value: string; t: Copy; diff?: boolean; numberAt?: (index: number) => number | null | undefined; streaming?: boolean }) {
   const [pages, setPages] = useState(1);
-  const lines = value.slice(0, pages * 12_000).split('\n').slice(0, pages * 80);
-  const more = lines.join('\n').length < value.length;
+  const preview = useRef<HTMLPreElement>(null);
+  const follow = useRef(true);
+  const streamed = useRef(false);
+  const [frozenStart, setFrozenStart] = useState<number>();
+  const [earlier, setEarlier] = useState(false);
+  const showTail = !earlier && (streaming || streamed.current);
+  const allLines = showTail ? value.split('\n') : value.slice(0, pages * 12_000).split('\n');
+  const tailStart = Math.max(0, allLines.length - 600);
+  const start = showTail ? Math.min(frozenStart ?? tailStart, tailStart) : 0;
+  const lines = showTail ? allLines.slice(start, start + 600) : allLines.slice(0, pages * 80);
+  const more = showTail ? start > 0 : lines.join('\n').length < value.length;
+  useLayoutEffect(() => {
+    if (streaming) streamed.current = true;
+    if (showTail && follow.current && preview.current) preview.current.scrollTop = preview.current.scrollHeight;
+  }, [streaming, showTail, value, start]);
   return <>
-    <pre className="tool-preview"><code>{lines.map((line, index) => <span key={index} className={`tool-output-line ${diff ? line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : '' : ''}`}>{numberAt && <span className="tool-line-number" aria-hidden="true">{numberAt(index)}</span>}{line || ' '}</span>)}</code></pre>
-    {(more || pages > 1) && <div className="tool-preview-actions">{more && <button type="button" className="quiet-button" onClick={() => setPages(count => count + 1)}>{t.toolShowMore}</button>}{pages > 1 && <button type="button" className="quiet-button" onClick={() => setPages(1)}>{t.toolShowLess}</button>}</div>}
+    <pre ref={preview} className="tool-preview" tabIndex={0} data-streaming={showTail || undefined} onScroll={event => {
+      if (!showTail) return;
+      const el = event.currentTarget;
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 3;
+      setFrozenStart(previous => follow.current ? undefined : previous ?? start);
+    }}><code>{lines.map((line, index) => <span key={start + index} className={`tool-output-line ${diff ? line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'added' : line.startsWith('-') && !line.startsWith('---') ? 'removed' : '' : ''}`}>{numberAt && <span className="tool-line-number" aria-hidden="true">{numberAt(start + index)}</span>}{line || ' '}</span>)}</code></pre>
+    {(more || pages > 1) && <div className="tool-preview-actions">{more && <button type="button" className="quiet-button" onClick={() => { if (showTail) { setEarlier(true); if (preview.current) preview.current.scrollTop = 0; } else setPages(count => count + 1); }}>{showTail ? t.agents === '代理' ? '查看开头' : 'View beginning' : t.toolShowMore}</button>}{pages > 1 && <button type="button" className="quiet-button" onClick={() => setPages(1)}>{t.toolShowLess}</button>}</div>}
+    {earlier && <div className="tool-preview-actions"><button type="button" className="quiet-button" onClick={() => { follow.current = true; setFrozenStart(undefined); setPages(1); setEarlier(false); }}>{t.agents === '代理' ? '查看最新输出' : 'View latest output'}</button></div>}
   </>;
 }
 
@@ -107,6 +127,7 @@ function ToolBody({ message, t, active }: { message: Message; t: Copy; active: b
   const args = toolArgs(message);
   const details = toolDetails(message);
   const kind = message.toolName;
+  const streaming = active && !!message.running && !message.toolDraftStopped;
   const mounted = mountedMcpCalls(message);
   const mcp = mcpIdentity(kind, details);
   const output = messageText(message);
@@ -135,8 +156,8 @@ function ToolBody({ message, t, active }: { message: Message; t: Copy; active: b
       {hasDiff ? <>{failed && output && <Output value={output} t={t} />}{diffs.map((file, index) => <section className="tool-file-change" key={index}><div className="tool-file-heading"><code><TargetLink href={text(file.path) || path}><FileName value={text(file.path) || path} /></TargetLink></code>{typeof file.firstChangedLine === 'number' && <span>:{file.firstChangedLine}</span>}</div>{file.isError && (file.displayErrorText || file.errorText) && <Output value={text(file.displayErrorText) || text(file.errorText)} t={t} />}<Output value={text(file.diff)} t={t} diff /></section>)}</>
         : mcp ? <McpBody details={details} output={output} t={t} generating={!!message.toolDraft} />
         : kind === 'eval' ? <EvalBody args={args} details={details} output={output} t={t} generating={!!message.toolDraft} failed={failed} />
-        : submitted !== undefined || editDraft ? <><Output value={submitted ?? editDraft} t={t} diff={!!editDraft} numberAt={submitted !== undefined ? index => index + 1 : undefined} />{(!message.toolDraft || message.toolDraftStopped) && <p className="tool-write-status">{output || placeholder}</p>}</>
-        : <Output value={(kind === 'read' ? readText : output) || placeholder} t={t} numberAt={kind === 'read' && readText ? numberAt : undefined} />}
+        : submitted !== undefined || editDraft ? <><Output value={submitted ?? editDraft} t={t} diff={!!editDraft} streaming={streaming} numberAt={submitted !== undefined ? index => index + 1 : undefined} />{(!message.toolDraft || message.toolDraftStopped) && <p className="tool-write-status">{output || placeholder}</p>}</>
+        : <Output value={(kind === 'read' ? readText : output) || placeholder} t={t} streaming={streaming} numberAt={kind === 'read' && readText ? numberAt : undefined} />}
       {images.map((image, index) => <ZoomableImage className="message-image tool-result-image" key={index} src={`data:${image.mimeType};base64,${image.data}`} alt={path || t.output} />)}
       <RawOutput message={message} t={t} />
   </div>;
@@ -163,7 +184,7 @@ export default function ToolResult({ message, t, active = true, expanded, onExpa
   const stopped = receipt?.status === 'cancelled' || details.async?.state === 'cancelled' || !!message.toolDraftStopped || executing && !active;
   const status = receipt ? stopped && ['queued', 'running'].includes(receipt.status) ? t.stopped : thinkflowStatusText(receipt.status, t.agents === '代理') : failed ? t.statusLabels.error : running ? message.toolDraft ? t.toolGenerating : t.running : stopped ? t.stopped : t.done;
   const label = mcp ?? (receipt?.tool === 'protocol' ? t.agents === '代理' ? '协议提示' : 'Protocol notice' : toolLabel(kind, t));
-  const Icon = mcp ? Plug : kind === 'eval' ? FileCode : kind === 'read' || kind === 'write' ? FileText : isEdit(kind) ? FileDiff : TerminalSquare;
+  const Icon = mcp ? Plug : isSwarmTool(kind) ? Network : kind === 'eval' ? FileCode : kind === 'read' || kind === 'write' ? FileText : isEdit(kind) ? FileDiff : TerminalSquare;
   return <details data-message-id={message.id} className={`tool-result tool-structured${mcp ? ' tool-mcp' : ''}${failed ? ' is-error' : ''}`} open={open} onToggle={event => { if (event.target !== event.currentTarget) return; const next = event.currentTarget.open; setOwnOpen(next); onExpandedChange?.(next); }}>
     <summary><ChevronRight size={12} aria-hidden="true" /><Icon size={14} aria-hidden="true" /><strong className={mcp ? 'tool-summary' : undefined} title={mcp}>{label}</strong>{mountedCount > 1 && <span className="mcp-count">{t.agents === '代理' ? `${mountedCount} 次调用` : `${mountedCount} calls`}</span>}{!mcp && (fileSummary ? <TargetLink href={path}><FileName className="tool-summary" value={path} /></TargetLink> : <span className="tool-summary" title={summary.slice(0, 240)}>{summary.slice(0, 140)}</span>)}{unknown && <span>{status}</span>}{running && !pending && <ToolGenerationRate callId={message.toolCallId} />}<SideQuestionMarkers threads={sideQuestionThreads} onOpen={onSideQuestionThread} />{onReference && <ToolReferenceMenu t={t} onReference={onReference} canReferenceCall={canReferenceCall} canReferenceResult={!message.toolDraft} />}<span className="tool-result-status" role="img" aria-label={status} title={status}>{failed ? <X size={13} /> : unknown ? <CircleHelp size={13} /> : skipped ? <Minus size={13} /> : stopped ? <Square size={12} /> : pending ? <Clock3 size={13} /> : running ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</span></summary>
     <Collapse open={open}><ToolBody message={message} t={t} active={active} /></Collapse>

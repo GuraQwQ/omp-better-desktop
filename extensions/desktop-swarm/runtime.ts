@@ -29,6 +29,7 @@ export class Runtime {
   private closing = false;
   private coordinatorBatch = 0;
   private coordinatorSent = false;
+  private coordinatorReadHead = 0;
   private readonly coordinatorDeliveries = new Map<number, string>();
   private readonly deliveredHeads = new Map<string, number>();
   private readonly memberDeliveries = new Map<string, Map<number, string>>();
@@ -232,6 +233,7 @@ export class Runtime {
     const messages = snapshot.messages.filter(message => message.seq > since);
     const head = messages.at(-1)?.seq ?? snapshot.messages.at(-1)?.seq ?? 0;
     await this.change(state => { state.snapshot.members.find(member => member.name === name)!.lastReadSeq = Math.max(this.member(name).lastReadSeq, head); });
+    if (name === 'coordinator' && this.coordinatorSent) this.coordinatorReadHead = Math.max(this.coordinatorReadHead, head);
     return messages;
   }
 
@@ -345,6 +347,16 @@ export class Runtime {
   private memberById(session: AgentSession) { return this.snapshot().members.find(member => member.id === session.getAgentId())!; }
   private render(messages: BoardMessage[]) { return messages.map(message => `#${message.seq} ${message.sender} → ${message.recipients.join(', ')}\n${message.text}`).join('\n\n'); }
   private coordinatorBody(messages: BoardMessage[]) { return `协作公告板增量（投递 ${randomUUID()}）：\n${this.render(messages)}`; }
+  private deliverCoordinator(batch: BoardMessage[], head: number, idle: boolean) {
+    const launch = batch.some(message => message.seq === 1 && message.sender === 'user' && message.text.startsWith('协作目标：'));
+    const body = launch ? this.snapshot().task : `协作公告板有新消息。使用 swarm_read 读取 #${batch[0].seq} 至 #${head}，按任务需要处理。`;
+    const content = launch ? body : `[desktop-swarm:${randomUUID()}] ${body}`;
+    this.coordinatorDeliveries.set(head, content);
+    this.api.sendMessage({
+      customType: launch ? 'desktop-swarm-launch' : 'desktop-swarm-delivery',
+      content, display: launch, attribution: launch ? 'user' : 'agent', details: { head, idle: idle && !launch },
+    }, idle && launch ? { triggerTurn: true } : { deliverAs: 'aside', triggerTurn: idle });
+  }
   private consumedHead(deliveries: Map<number, string>, messages: { role: string; content?: unknown }[], initial = 0) {
     let head = initial;
     const lastAssistant = messages.findLastIndex(message => message.role === 'assistant');
@@ -363,7 +375,7 @@ export class Runtime {
       const member = this.member(name);
       if (!this.enabled || ['stopped', 'blocked'].includes(member.status)) return;
       if (name === 'coordinator' ? this.context.isIdle() : member.status !== 'working') return;
-      const after = name === 'coordinator' ? this.coordinatorBatch : this.deliveredHeads.get(name);
+      const after = name === 'coordinator' ? Math.max(this.coordinatorBatch, this.coordinatorReadHead) : this.deliveredHeads.get(name);
       if (after === undefined || (name !== 'coordinator' && !after)) return;
       const batch = this.store.pending(name).filter(message => message.seq > after);
       if (!batch.some(message => message.delivery !== 'note')) return;
@@ -375,11 +387,9 @@ export class Runtime {
           if (this.enabled && state.snapshot.enabled && !['stopped', 'blocked'].includes(value.status)) { value.status = 'working'; value.lastReadSeq = Math.max(value.lastReadSeq, head); }
         });
         if (!this.enabled || this.coordinatorBatch !== head || this.member(name).status !== 'working') return;
-        const body = this.coordinatorBody(batch);
-        this.coordinatorDeliveries.set(head, body);
         this.coordinatorSent = true;
         try {
-          await this.api.sendUserMessage(body, { attribution: 'user' });
+          this.deliverCoordinator(batch, head, false);
         } catch (error) { this.coordinatorDeliveries.delete(head); this.coordinatorBatch = Math.max(0, ...this.coordinatorDeliveries.keys()); this.coordinatorSent = this.coordinatorBatch > 0; throw error; }
         return;
       } else {
@@ -451,6 +461,7 @@ export class Runtime {
     const head = batch.at(-1)!.seq;
     this.coordinatorBatch = head;
     this.coordinatorSent = false;
+    this.coordinatorReadHead = 0;
     await this.change(state => {
       const member = state.snapshot.members[0];
       if (!this.enabled || !state.snapshot.enabled || this.coordinatorBatch !== head || !['waiting', 'idle'].includes(member.status)) return;
@@ -458,25 +469,30 @@ export class Runtime {
     });
     if (!this.enabled || this.coordinatorBatch !== head || this.member('coordinator').status !== 'working') return;
     this.coordinatorSent = true;
-    const body = this.coordinatorBody(batch);
-    this.coordinatorDeliveries.set(head, body);
-    try { await this.api.sendUserMessage(body, { deliverAs: 'aside', attribution: 'agent' }); }
+    try { this.deliverCoordinator(batch, head, this.context.isIdle()); }
     catch (error) { if (this.coordinatorBatch === head) { this.coordinatorBatch = 0; this.coordinatorSent = false; } throw error; }
   }
 
-  async coordinatorSettled(messages: { role: string; stopReason?: string; errorMessage?: string; content?: unknown }[]) {
+  async coordinatorSettled(messages: { role: string; customType?: string; details?: unknown; attribution?: string; stopReason?: string; errorMessage?: string; content?: unknown }[]) {
     if (!this.coordinatorBatch || !this.coordinatorSent) return;
-    const head = this.consumedHead(this.coordinatorDeliveries, messages);
+    const head = Math.max(this.coordinatorReadHead, this.consumedHead(this.coordinatorDeliveries, messages));
     if (!head) return;
     const last = [...messages].reverse().find(message => message.role === 'assistant');
+    let internal = false;
+    for (const message of messages) {
+      if (message.role === 'user' || message.customType === 'desktop-swarm-launch' || message.customType === 'skill-prompt' && message.attribution === 'user') internal = false;
+      if (message.customType === 'desktop-swarm-delivery' && (message.details as { idle?: boolean })?.idle) internal = true;
+    }
     if (last?.stopReason === 'error' || last?.stopReason === 'aborted') { this.coordinatorBatch = 0; this.coordinatorSent = false; this.coordinatorDeliveries.clear(); await this.fail('coordinator', Error(last.errorMessage || '主会话响应已中断，待交付消息已保留。')); return; }
     for (const seq of this.coordinatorDeliveries.keys()) if (seq <= head) this.coordinatorDeliveries.delete(seq);
     this.coordinatorBatch = Math.max(0, ...this.coordinatorDeliveries.keys());
     this.coordinatorSent = this.coordinatorBatch > 0;
+    this.coordinatorReadHead = 0;
     await this.change(state => {
       const member = state.snapshot.members[0];
       if (!this.enabled || !state.snapshot.enabled || member.status !== 'working') return;
       state.processed.coordinator = Math.max(state.processed.coordinator ?? 0, head); member.status = this.coordinatorBatch ? 'working' : 'waiting';
+      if (internal && last && messageText(last).trim()) this.append(state.snapshot, 'coordinator', [], messageText(last), 'note');
     });
     this.schedule();
   }

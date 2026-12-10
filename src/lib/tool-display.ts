@@ -29,6 +29,7 @@ export function toolDetails(message: Message): Json {
 }
 
 export const isMcpToolName = (name?: string) => !!name?.startsWith('mcp__');
+export const isSwarmTool = (name?: string) => !!name?.startsWith('swarm_');
 
 export function mcpIdentity(name: string | undefined, details: Json = {}) {
   if (typeof details.serverName === 'string' && typeof details.mcpToolName === 'string') return { server: details.serverName, tool: details.mcpToolName };
@@ -63,7 +64,7 @@ export function toolMcpTitle(message: Message) {
 }
 
 export function toolDraft(message: Message, block: ContentBlock): Message | undefined {
-  if (!block.id || !block.name || !(isMcpToolName(block.name) || ['write', 'edit', 'ast_edit', 'eval'].includes(block.name))) return;
+  if (!block.id || !block.name || !(isMcpToolName(block.name) || isSwarmTool(block.name) || ['read', 'write', 'edit', 'ast_edit', 'eval'].includes(block.name))) return;
   return {
     id: message.id,
     role: 'toolResult', toolCallId: block.id, toolName: block.name, content: '',

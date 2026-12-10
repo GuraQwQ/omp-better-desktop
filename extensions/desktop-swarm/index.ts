@@ -75,7 +75,7 @@ export default function desktopSwarm(api: ExtensionAPI) {
   api.on('before_agent_start', async (event, context) => {
     const binding = await get(context);
     if (!binding?.runtime.enabled) return;
-    const coordination = binding.name === 'coordinator' ? '用户后续新约束或纠错优先覆盖旧任务。判断受影响成员后，用 swarm_post 定向 nudge 传达具体修订和验收标准；相关旧完成或验证结论须复验后再汇总。只有实际发布到公告板才算交付同伴。' : '';
+    const coordination = binding.name === 'coordinator' ? '首次协作按目标使用 swarm_add 拆分任务并安排 verifier；汇总前用 swarm_read 核对实际交付。用户后续新约束或纠错优先覆盖旧任务，用 swarm_post 定向传达修订和验收标准。公告板提醒仅用于协调，不逐条向用户确认。仅由公告板唤醒时，在公告板更新进度；只有出现需要用户处理的新结论时才记录其内容。' : '';
     return { systemPrompt: [...event.systemPrompt, `你是协作成员 ${binding.name}。公告板是共同事实来源，工具结果中的 #seq 可回读。完成、阻塞或需要返工时，调用 swarm_post 向明确负责人交付，随后 swarm_wait 并结束回合。不要循环查询状态。verifier 只审查和验证，不修改业务源码。仅修改任务拥有的文件；跨边界依赖通过公告板协调。${coordination}`] };
   });
   api.on('agent_end', async (event, context) => {

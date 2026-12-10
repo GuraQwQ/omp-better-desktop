@@ -1,7 +1,7 @@
 import type { Message } from './types';
 import { isLegacyGenUIRepair } from './genui-prompt';
 import { projectThinkflowMessages, thinkflowReceipt } from './thinkflow-display';
-import { toolDetails, toolDraft, toolMcpTitle } from './tool-display';
+import { isSwarmTool, toolDetails, toolDraft, toolMcpTitle } from './tool-display';
 
 export type TranscriptItem =
   | { kind: 'message'; id: string; message: Message }
@@ -9,14 +9,28 @@ export type TranscriptItem =
 
 export const isToolMessage = (message: Message): boolean => message.role === 'toolResult' || message.role === 'tool';
 export const isStoppedMessage = (message: Message): boolean => message.role === 'assistant' && ['aborted', 'error'].includes(message.stopReason);
+const textOf = (message: Message) => typeof message.content === 'string' ? message.content : message.content.filter(block => block?.type === 'text').map(block => block.text).join('\n');
+const legacyDelivery = /^协作公告板增量（投递 [a-f0-9-]{36}）：\r?\n/i;
+export function swarmLaunchText(message: Message): string | undefined {
+  if (message.customType === 'desktop-swarm-launch') return textOf(message);
+  if (message.role !== 'user') return;
+  const text = textOf(message);
+  if (legacyDelivery.test(text)) return /\n#1 user → coordinator\r?\n协作目标：([\s\S]+?)\r?\n请按实际需要拆分/.exec(text)?.[1];
+}
+export const isUserSkill = (message: Message) => message.customType === 'skill-prompt' && message.attribution === 'user';
+export const isUserTurn = (message: Message) => message.role === 'user' || swarmLaunchText(message) !== undefined || isUserSkill(message);
+export const isThinkingOnly = (message: Message) => message.role === 'assistant' && !message.errorMessage && !isStoppedMessage(message)
+  && Array.isArray(message.content) && message.content.length > 0 && message.content.every(block => block?.type === 'thinking');
 const noticeRoles = new Set(['custom', 'hookMessage', 'developer', 'system', 'branchSummary', 'compactionSummary', 'fileMention']);
 export function isSessionNotice(message: Message): boolean {
+  if (message.swarmInternal) return true;
+  if (swarmLaunchText(message) !== undefined || isUserSkill(message)) return false;
   if (message.role === 'assistant' && message.errorMessage === '__omp.silent_abort__') return true;
   if (noticeRoles.has(message.role)) return true;
   if (message.role !== 'user') return false;
   if (message.synthetic === true && !message.parentIrc) return true;
-  const text = typeof message.content === 'string' ? message.content : message.content.filter(block => block?.type === 'text').map(block => block.text).join('\n');
-  return text.includes('omp-genui-target:') && isLegacyGenUIRepair(text);
+  const text = textOf(message);
+  return legacyDelivery.test(text) || text.includes('omp-genui-target:') && isLegacyGenUIRepair(text);
 }
 
 export function toolFailed(message: Message): boolean {
@@ -26,7 +40,17 @@ export function toolFailed(message: Message): boolean {
 }
 
 export function projectTranscript(messages: Message[], showDebugMessages = false, live = false): TranscriptItem[] {
-  messages = projectThinkflowMessages(messages);
+  let internal = false;
+  let lastVisible: Message | undefined;
+  messages = projectThinkflowMessages(messages).map(message => {
+    if (isUserTurn(message)) {
+      const legacy = message.role === 'user' && legacyDelivery.test(textOf(message)) && swarmLaunchText(message) === undefined;
+      internal = legacy && (message.attribution === 'agent' || message.attribution === undefined && lastVisible?.role === 'assistant' && !!textOf(lastVisible).trim() && !isStoppedMessage(lastVisible));
+    }
+    if (message.customType === 'desktop-swarm-delivery' && message.details?.idle) internal = true;
+    if (!internal && !isSessionNotice(message)) lastVisible = message;
+    return internal ? { ...message, swarmInternal: true } : message;
+  });
   if (!showDebugMessages) messages = messages.filter(message => !isSessionNotice(message));
   const scopes: number[] = [];
   const scopeKeys: string[] = [];
@@ -34,7 +58,7 @@ export function projectTranscript(messages: Message[], showDebugMessages = false
   let scope = 0;
   let scopeKey = 'history';
   for (const message of messages) {
-    if (!isSessionNotice(message) && (message.role === 'user' || isStoppedMessage(message) || message.errorMessage)) {
+    if (!isSessionNotice(message) && (isUserTurn(message) || isStoppedMessage(message) || message.errorMessage)) {
       scope++; scopeKey = message.id;
     }
     scopes.push(scope);
@@ -55,11 +79,20 @@ export function projectTranscript(messages: Message[], showDebugMessages = false
   let previousScope = -1;
   const projected = new Set<Message>();
   const append = (message: Message, index: number) => {
-    const previous = items.at(-1);
+    let previous = items.at(-1);
     if (isToolMessage(message)) {
       // 分小组保留虚拟列表的边界，避免一次展开创建整轮的工具节点。
-      if (previous?.kind === 'tools' && previous.messages.length < 20 && previousScope === scopes[index] && toolMcpTitle(message) === toolMcpTitle(previous.messages.at(-1)!) && groupable(message) && groupable(previous.messages.at(-1)!) && !toolFailed(message) && !toolFailed(previous.messages.at(-1)!)) previous.messages.push(message);
-      else items.push({ kind: 'tools', id: 'tools:' + scopeKeys[index] + ':' + (message.toolCallId ?? message.id), messages: [message] });
+      const thought = previous?.kind === 'message' && isThinkingOnly(previous.message) ? previous.message : undefined;
+      const group = thought ? items.at(-2) : previous;
+      const last = group?.kind === 'tools' ? group.messages.at(-1)! : undefined;
+      const swarm = isSwarmTool(message.toolName) || isSwarmTool(last?.toolName);
+      if (group?.kind === 'tools' && last && group.messages.length < 20 && previousScope === scopes[index]
+        && group.id.startsWith('tools:' + scopeKeys[index] + ':')
+        && (!thought || swarm) && toolMcpTitle(message) === toolMcpTitle(last)
+        && groupable(message) && groupable(last) && (swarm || !toolFailed(message) && !toolFailed(last))) {
+        if (thought) { items.pop(); group.messages.push(thought); }
+        group.messages.push(message);
+      } else items.push({ kind: 'tools', id: 'tools:' + scopeKeys[index] + ':' + (message.toolCallId ?? message.id), messages: [message] });
     } else {
       items.push({ kind: 'message', id: 'message:' + message.id, message });
     }
