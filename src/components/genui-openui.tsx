@@ -1,12 +1,13 @@
 import { action, createLibrary, defineComponent, FormNameContext, reactive, useFormName, useIsStreaming, useStateField, useTriggerAction, type ActionPlan, type ComponentRenderProps } from '@openuidev/react-lang';
-import { createContext, lazy, Suspense, useContext, useId, useState, type ReactNode } from 'react';
+import { createContext, lazy, Suspense, useContext, useId, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { z } from 'zod/v4';
-import { ChevronRight } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode2, Search } from 'lucide-react';
 import { GENUI_COMPONENTS, exposedGenUIFields, genUIRuntimeConfigurationKey, type GenUIConfiguration, type GenUIField } from '../lib/genui-config';
 import { TargetLink } from './LinkTargets';
 import { hasGenUIMath, isCurrencyDollarMatch, safeGenUIUrl } from '../lib/genui';
+import { computeLineDiff } from '../lib/genui-diff';
 import ZoomableImage from './ZoomableImage';
 import GenUIDrawing from './GenUIDrawing';
 import { genUIMediaUrl, type GenUIMedia } from '../lib/genui-media';
@@ -14,10 +15,12 @@ import type { Language } from '../lib/types';
 
 export const GenUILanguage = createContext<Language>('zh');
 export const GenUIMediaContext = createContext<GenUIMedia[]>([]);
+export const GenUIHostContext = createContext<{ onOpenFile?: (path: string, line?: number) => void }>({});
 
 const MathView = lazy(() => import('./genui-heavy').then(module => ({ default: module.GenUIMath })));
 const MarkdownMathView = lazy(() => import('./genui-heavy').then(module => ({ default: module.GenUIMarkdownMath })));
 const MapView = lazy(() => import('./genui-heavy').then(module => ({ default: module.GenUIMap })));
+const DiagramView = lazy(() => import('./GenUIDiagram'));
 
 function FormulaText({ text }: { text: string }) {
   const nodes: ReactNode[] = [];
@@ -48,6 +51,7 @@ function schema(field: GenUIField, config: GenUIConfiguration): z.ZodType {
     case 'componentOrList': value = z.any(); break;
     case 'strings': value = z.array(z.string()); break;
     case 'numbers': value = z.array(z.number()); break;
+    case 'series': value = z.array(z.object({ name: z.string(), values: z.array(z.number()) })); break;
     case 'rows': value = z.array(z.array(z.union([z.string(), z.number(), z.boolean(), z.null()]))); break;
     case 'number': value = z.number(); break;
     case 'boolean': value = z.boolean(); break;
@@ -63,27 +67,250 @@ function schema(field: GenUIField, config: GenUIConfiguration): z.ZodType {
   return config.features.state && field.type.startsWith('reactive') ? reactive(value) : value;
 }
 
-function Chart({ type, labels, values, title, language }: { type: string; labels: unknown; values: unknown; title?: string; language: Language }) {
+type ChartSeries = { name: string; values: number[] };
+
+function formatTick(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return Number.isInteger(value) ? String(value) : value.toFixed(abs < 1 ? 2 : 1);
+}
+
+function Chart({ type, labels, values, series, title, yLabel, language }: { type: string; labels: unknown; values: unknown; series?: unknown; title?: string; yLabel?: string; language: Language }) {
   const safeLabels = stringArray(labels);
-  const rawValues = Array.isArray(values) ? values : [];
-  const entries = rawValues.slice(0, safeLabels.length)
-    .map((value, index) => ({ label: safeLabels[index], value: Number(value) }))
-    .filter(item => Number.isFinite(item.value));
-  const data = entries.map(item => item.value);
-  const min = data.length ? Math.min(0, ...data) : 0;
-  const max = data.length ? Math.max(0, ...data) : 1;
+  const zh = language === 'zh';
+  const parsedSeries: ChartSeries[] = useMemo(() => {
+    if (Array.isArray(series) && series.length) {
+      return series
+        .filter((item): item is { name?: unknown; values?: unknown } => !!item && typeof item === 'object')
+        .map((item, idx) => ({
+          name: String(item.name ?? `${zh ? '系列' : 'Series'} ${idx + 1}`),
+          values: Array.isArray(item.values) ? item.values.slice(0, safeLabels.length).map(Number) : [],
+        }))
+        .filter(item => item.values.some(Number.isFinite));
+    }
+    const rawValues = Array.isArray(values) ? values : [];
+    const entries = rawValues.slice(0, safeLabels.length).map(Number);
+    return entries.some(Number.isFinite) ? [{ name: title || (zh ? '数值' : 'Value'), values: entries }] : [];
+  }, [series, values, safeLabels.length, title, zh]);
+
+  if (type === 'PieChart') {
+    const rawValues = Array.isArray(values) ? values : [];
+    const entries = rawValues.slice(0, safeLabels.length)
+      .map((value, index) => ({ label: safeLabels[index], value: Number(value) }))
+      .filter(item => Number.isFinite(item.value) && item.value > 0);
+    const sum = entries.reduce((total, item) => total + item.value, 0);
+    let angle = -Math.PI / 2;
+    return <figure className="genui-chart">
+      {title && <figcaption>{title}</figcaption>}
+      <div className="genui-pie-layout">
+        <svg viewBox="0 0 220 200" role="img" aria-label={title || type}>
+          {entries.map(({ label, value }, index) => {
+            const from = angle;
+            angle += sum ? value / sum * Math.PI * 2 : 0;
+            const pct = sum ? `${(value / sum * 100).toFixed(1)}%` : '0%';
+            const path = `M110 100 L${110 + Math.cos(from) * 82} ${100 + Math.sin(from) * 82} A82 82 0 ${angle - from > Math.PI ? 1 : 0} 1 ${110 + Math.cos(angle) * 82} ${100 + Math.sin(angle) * 82} Z`;
+            return sum === value
+              ? <circle key={index} cx="110" cy="100" r="82" className={`genui-series-${index % 4}`}><title>{label}: {value} ({pct})</title></circle>
+              : <path key={index} d={path} className={`genui-series-${index % 4}`}><title>{label}: {value} ({pct})</title></path>;
+          })}
+        </svg>
+        <ul className="genui-chart-legend">{entries.map(({ label, value }, index) => (
+          <li key={index}><span className={`genui-legend-dot genui-series-${index % 4}`} /><span>{label}</span><small>{value} ({sum ? (value / sum * 100).toFixed(1) : 0}%)</small></li>
+        ))}</ul>
+      </div>
+    </figure>;
+  }
+
+  const validIndices = safeLabels
+    .map((_, index) => index)
+    .filter(index => parsedSeries.some(item => Number.isFinite(item.values[index])));
+  const allNumbers = validIndices.flatMap(index => parsedSeries.map(item => item.values[index]).filter(Number.isFinite));
+  const min = allNumbers.length ? Math.min(0, ...allNumbers) : 0;
+  const max = allNumbers.length ? Math.max(0, ...allNumbers) : 1;
   const span = max - min || 1;
-  const y = (value: number) => 180 - (value - min) / span * 155;
-  const width = 480, baseline = y(0), step = 440 / Math.max(1, entries.length);
-  const sum = data.reduce((total, value) => total + Math.max(0, value), 0);
-  let angle = 0;
-  return <figure className="genui-chart">{title && <figcaption>{title}</figcaption>}<svg viewBox={`0 0 ${width} 210`} role="img" aria-label={title || type}>
-    {type === 'PieChart' ? entries.map(({ label, value }, index) => {
-      const from = angle; angle += sum ? Math.max(0, value) / sum * Math.PI * 2 : 0;
-      const path = `M240 100 L${240 + Math.cos(from) * 80} ${100 + Math.sin(from) * 80} A80 80 0 ${angle - from > Math.PI ? 1 : 0} 1 ${240 + Math.cos(angle) * 80} ${100 + Math.sin(angle) * 80} Z`;
-      return value > 0 && sum === value ? <circle key={index} cx="240" cy="100" r="80" className={`genui-series-${index % 4}`}><title>{label}: {value}</title></circle> : <path key={index} d={path} className={`genui-series-${index % 4}`}><title>{label}: {value}</title></path>;
-    }) : <><line x1="20" y1={baseline} x2="460" y2={baseline} className="genui-axis" />{type === 'LineChart' && <polyline fill="none" className="genui-line" points={entries.map(({ value }, index) => `${20 + (index + .5) * step},${y(value)}`).join(' ')} />}{entries.map(({ label, value }, index) => <g key={index}><title>{label}: {value}</title>{type === 'BarChart' ? <rect x={20 + index * step + 3} y={Math.min(baseline, y(value))} width={Math.max(1, step - 6)} height={Math.max(1, Math.abs(baseline - y(value)))} className="genui-series-0" /> : <circle cx={20 + (index + .5) * step} cy={y(value)} r="3" className="genui-series-0" />}<text x={20 + (index + .5) * step} y="200" textAnchor="middle">{label.slice(0, 12)}</text></g>)}</>}
-  </svg><details><summary>{language === 'zh' ? '数据' : 'Data'}</summary><table><tbody>{entries.map(({ label, value }, index) => <tr key={index}><th>{label}</th><td>{value}</td></tr>)}</tbody></table></details></figure>;
+  const plotLeft = 48, plotRight = 468, plotTop = 18, plotBottom = 182;
+  const plotW = plotRight - plotLeft, plotH = plotBottom - plotTop;
+  const y = (value: number) => plotBottom - (value - min) / span * plotH;
+  const baseline = y(0);
+  const count = Math.max(1, validIndices.length);
+  const step = plotW / count;
+  const labelStride = Math.max(1, Math.ceil(count / 8));
+  const ticks = [0, 1, 2, 3, 4].map(i => min + span * (i / 4));
+
+  return <figure className="genui-chart">
+    {title && <figcaption>{title}{yLabel ? ` (${yLabel})` : ''}</figcaption>}
+    {parsedSeries.length > 1 && <ul className="genui-chart-legend genui-chart-legend-inline">{parsedSeries.map((item, idx) => (
+      <li key={idx}><span className={`genui-legend-dot genui-series-${idx % 4}`} /><span>{item.name}</span></li>
+    ))}</ul>}
+    <svg viewBox="0 0 480 214" role="img" aria-label={title || type}>
+      {ticks.map((tick, idx) => {
+        const ty = y(tick);
+        return <g key={idx}>
+          <line x1={plotLeft} y1={ty} x2={plotRight} y2={ty} className="genui-gridline" />
+          <text x={plotLeft - 6} y={ty + 3} textAnchor="end" className="genui-tick">{formatTick(tick)}</text>
+        </g>;
+      })}
+      <line x1={plotLeft} y1={baseline} x2={plotRight} y2={baseline} className="genui-axis" />
+      {type === 'LineChart' && parsedSeries.map((item, sIdx) => {
+        const pts = validIndices
+          .map((dataIndex, i) => ({ x: plotLeft + (i + 0.5) * step, v: item.values[dataIndex], label: safeLabels[dataIndex] }))
+          .filter(point => Number.isFinite(point.v));
+        return <g key={sIdx}>
+          <polyline fill="none" className={`genui-line genui-stroke-${sIdx % 4}`} points={pts.map(p => `${p.x},${y(p.v)}`).join(' ')} />
+          {pts.map((p, i) => <circle key={i} cx={p.x} cy={y(p.v)} r="3.2" className={`genui-series-${sIdx % 4}`}><title>{item.name} · {p.label}: {p.v}</title></circle>)}
+        </g>;
+      })}
+      {type === 'BarChart' && validIndices.map((dataIndex, i) => {
+        const groupPad = Math.min(8, step * 0.14);
+        const barW = Math.max(2, (step - groupPad * 2) / Math.max(1, parsedSeries.length) - 1);
+        return <g key={dataIndex}>
+          {parsedSeries.map((item, sIdx) => {
+            const val = item.values[dataIndex];
+            if (!Number.isFinite(val)) return null;
+            const bx = plotLeft + i * step + groupPad + sIdx * (barW + 1);
+            return <rect key={sIdx} x={bx} y={Math.min(baseline, y(val))} width={barW} height={Math.max(1, Math.abs(baseline - y(val)))} rx={2} className={`genui-series-${sIdx % 4}`}>
+              <title>{item.name} · {safeLabels[dataIndex]}: {val}</title>
+            </rect>;
+          })}
+        </g>;
+      })}
+      {validIndices.map((dataIndex, i) => i % labelStride === 0 || i === validIndices.length - 1
+        ? <text key={dataIndex} x={plotLeft + (i + 0.5) * step} y="202" textAnchor="middle">{safeLabels[dataIndex].slice(0, 12)}</text>
+        : null)}
+    </svg>
+    <details><summary>{zh ? '数据' : 'Data'}</summary><table><thead><tr><th>{zh ? '项目' : 'Label'}</th>{parsedSeries.map((item, idx) => <th key={idx}>{item.name}</th>)}</tr></thead><tbody>{validIndices.map(dataIndex => <tr key={dataIndex}><th>{safeLabels[dataIndex]}</th>{parsedSeries.map((item, idx) => <td key={idx}>{Number.isFinite(item.values[dataIndex]) ? item.values[dataIndex] : '—'}</td>)}</tr>)}</tbody></table></details>
+  </figure>;
+}
+
+function InteractiveTable({ columns, rows, caption, searchable, sortable = true, pageSize, language }: { columns: string[]; rows: unknown[]; caption?: string; searchable?: boolean; sortable?: boolean; pageSize?: number; language: Language }) {
+  const zh = language === 'zh';
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<{ column: number; asc: boolean } | null>(null);
+  const [page, setPage] = useState(0);
+  const [copied, setCopied] = useState<'csv' | 'md' | ''>('');
+  const normalizedRows = useMemo(() => rows.map(row => Array.isArray(row) ? row : [row]), [rows]);
+  const showSearch = searchable ?? normalizedRows.length >= 6;
+  const limit = typeof pageSize === 'number' && Number.isFinite(pageSize) && pageSize >= 1 ? Math.round(pageSize) : 25;
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = q
+      ? normalizedRows.filter(row => row.some(cell => String(cell ?? '').toLowerCase().includes(q)))
+      : normalizedRows;
+    if (!sort) return list;
+    return [...list].sort((a, b) => {
+      const av = a[sort.column], bv = b[sort.column];
+      const an = typeof av === 'number' ? av : Number(String(av ?? '').replace(/,/g, ''));
+      const bn = typeof bv === 'number' ? bv : Number(String(bv ?? '').replace(/,/g, ''));
+      const cmp = Number.isFinite(an) && Number.isFinite(bn) && String(av ?? '').trim() !== '' && String(bv ?? '').trim() !== ''
+        ? an - bn
+        : String(av ?? '').localeCompare(String(bv ?? ''), zh ? 'zh' : 'en', { numeric: true });
+      return sort.asc ? cmp : -cmp;
+    });
+  }, [normalizedRows, query, sort, zh]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
+  const safePage = Math.min(page, totalPages - 1);
+  const visible = filtered.slice(safePage * limit, (safePage + 1) * limit);
+
+  const copyTable = (format: 'csv' | 'md') => {
+    const content = format === 'csv'
+      ? [columns, ...filtered].map(row => row.map(cell => `"${String(cell ?? '').replaceAll('"', '""')}"`).join(',')).join('\n')
+      : [`| ${columns.join(' | ')} |`, `| ${columns.map(() => '---').join(' | ')} |`, ...filtered.map(row => `| ${row.map(cell => String(cell ?? '').replaceAll('|', '\\|')).join(' | ')} |`)].join('\n');
+    void navigator.clipboard?.writeText(content).then(() => {
+      setCopied(format);
+      setTimeout(() => setCopied(''), 1500);
+    }).catch(() => {});
+  };
+
+  return <div className="genui-table-wrap">
+    {(showSearch || filtered.length > 0) && <div className="genui-table-bar">
+      {showSearch && <label className="genui-table-search"><Search size={13} aria-hidden="true" /><input type="search" value={query} placeholder={zh ? '筛选表格…' : 'Filter table…'} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>}
+      <div className="genui-table-actions">
+        <button type="button" className="quiet-button" onClick={() => copyTable('csv')}>{copied === 'csv' ? <Check size={12} /> : <Copy size={12} />}{zh ? 'CSV' : 'CSV'}</button>
+        <button type="button" className="quiet-button" onClick={() => copyTable('md')}>{copied === 'md' ? <Check size={12} /> : <Copy size={12} />}{zh ? 'Markdown' : 'Markdown'}</button>
+      </div>
+    </div>}
+    <div className="genui-table-scroll">
+      <table>
+        {caption && <caption>{caption}</caption>}
+        <thead><tr>{columns.map((item, index) => (
+          <th key={index}>
+            {sortable
+              ? <button type="button" className="genui-sort-btn" onClick={() => setSort(prev => prev?.column === index ? (prev.asc ? { column: index, asc: false } : null) : { column: index, asc: true })}>
+                  <span>{item}</span>
+                  {sort?.column === index && (sort.asc ? <ArrowUp size={12} aria-hidden="true" /> : <ArrowDown size={12} aria-hidden="true" />)}
+                </button>
+              : item}
+          </th>
+        ))}</tr></thead>
+        <tbody>{visible.length ? visible.map((row, index) => (
+          <tr key={index}>{row.map((cell, column) => <td key={column}>{String(cell ?? '')}</td>)}</tr>
+        )) : <tr><td colSpan={Math.max(1, columns.length)} className="genui-table-empty">{zh ? '无匹配行' : 'No matching rows'}</td></tr>}</tbody>
+      </table>
+    </div>
+    {totalPages > 1 && <div className="genui-table-pager">
+      <small>{zh ? `第 ${safePage + 1} / ${totalPages} 页 · 共 ${filtered.length} 行` : `Page ${safePage + 1} / ${totalPages} · ${filtered.length} rows`}</small>
+      <div>
+        <button type="button" className="quiet-button" disabled={safePage === 0} onClick={() => setPage(p => Math.max(0, p - 1))}>{zh ? '上一页' : 'Prev'}</button>
+        <button type="button" className="quiet-button" disabled={safePage >= totalPages - 1} onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}>{zh ? '下一页' : 'Next'}</button>
+      </div>
+    </div>}
+  </div>;
+}
+
+function DiffViewComponent({ before, after, title, initialMode = 'unified', language }: { before: string; after: string; title?: string; initialMode?: 'unified' | 'split'; language: Language }) {
+  const zh = language === 'zh';
+  const [mode, setMode] = useState<'unified' | 'split'>(initialMode === 'split' ? 'split' : 'unified');
+  const lines = useMemo(() => computeLineDiff(before, after), [before, after]);
+  const added = lines.filter(line => line.type === 'add').length;
+  const removed = lines.filter(line => line.type === 'del').length;
+  return <section className="genui-diff">
+    <header className="genui-diff-head">
+      <span>{title || (zh ? '差异对比' : 'Diff')}</span>
+      <div>
+        <span className="genui-diff-stat-add">+{added}</span>
+        <span className="genui-diff-stat-del">-{removed}</span>
+        <button type="button" className="quiet-button" onClick={() => setMode(m => m === 'unified' ? 'split' : 'unified')}>{mode === 'unified' ? (zh ? '并排视图' : 'Split') : (zh ? '合并视图' : 'Unified')}</button>
+      </div>
+    </header>
+    {mode === 'unified' ? <div className="genui-diff-body">{lines.map((line, index) => (
+      <div key={index} className={`genui-diff-line is-${line.type}`}>
+        <span className="genui-diff-num">{line.oldLine ?? ''}</span>
+        <span className="genui-diff-num">{line.newLine ?? ''}</span>
+        <span className="genui-diff-sign">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
+        <code>{line.text}</code>
+      </div>
+    ))}</div> : <div className="genui-diff-split">
+      <div>{lines.filter(line => line.type !== 'add').map((line, index) => <div key={index} className={`genui-diff-line is-${line.type}`}><span className="genui-diff-num">{line.oldLine ?? ''}</span><code>{line.text}</code></div>)}</div>
+      <div>{lines.filter(line => line.type !== 'del').map((line, index) => <div key={index} className={`genui-diff-line is-${line.type}`}><span className="genui-diff-num">{line.newLine ?? ''}</span><code>{line.text}</code></div>)}</div>
+    </div>}
+  </section>;
+}
+
+function CodeSnippetComponent({ code, language: codeLang, path, startLine = 1, uiLanguage }: { code: string; language?: string; path?: string; startLine?: number; uiLanguage: Language }) {
+  const { onOpenFile } = useContext(GenUIHostContext);
+  const [copied, setCopied] = useState(false);
+  const base = Number.isFinite(startLine) && startLine >= 1 ? Math.round(startLine) : 1;
+  const lines = code.replace(/\r\n/g, '\n').split('\n');
+  const zh = uiLanguage === 'zh';
+  return <section className="genui-snippet">
+    <header className="genui-snippet-head">
+      {path && onOpenFile
+        ? <button type="button" className="genui-file-link" onClick={() => onOpenFile(path, base)}><FileCode2 size={13} aria-hidden="true" /><span>{path}{base > 1 ? `:${base}` : ''}</span></button>
+        : <span>{path || codeLang || 'code'}</span>}
+      <button type="button" className="quiet-button" onClick={() => void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {})}>{copied ? <Check size={12} /> : <Copy size={12} />}{copied ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy')}</button>
+    </header>
+    <pre><code>{lines.map((line, idx) => <span key={idx} className="genui-snippet-line"><span className="genui-snippet-num">{base + idx}</span><span>{line}</span></span>)}</code></pre>
+  </section>;
+}
+
+function FileLinkComponent({ path, label, line }: { path: string; label?: string; line?: number }) {
+  const { onOpenFile } = useContext(GenUIHostContext);
+  const display = label || (line ? `${path}:${line}` : path);
+  if (!onOpenFile || !path) return <code className="genui-file-inline">{display}</code>;
+  return <button type="button" className="genui-file-link" onClick={() => onOpenFile(path, line)}><FileCode2 size={13} aria-hidden="true" /><span>{display}</span></button>;
 }
 
 function Control({ name, props, config, statementId }: { name: string; props: Record<string, unknown>; config: GenUIConfiguration; statementId?: string }) {
@@ -217,18 +444,19 @@ function renderComponent(name: string, renderProps: ComponentRenderProps, config
     case 'Text': return <p><FormulaText text={String(props.text ?? '')} /></p>;
     case 'Caption': return <small><FormulaText text={String(props.text ?? '')} /></small>;
     case 'Badge': return <span className={`genui-badge genui-tone-${props.tone || 'neutral'}`}>{String(props.text ?? '')}</span>;
+    case 'Stat': return <div className="genui-stat"><small>{String(props.label ?? '')}</small><strong>{String(props.value ?? '')}</strong>{!!props.delta && <span className={`genui-badge genui-tone-${props.tone || 'neutral'}`}>{String(props.delta)}</span>}{!!props.hint && <p>{String(props.hint)}</p>}</div>;
     case 'Code': return <pre><code>{String(props.text ?? '')}</code></pre>;
+    case 'CodeSnippet': return <CodeSnippetComponent code={String(props.code ?? '')} language={props.language as string | undefined} path={props.path as string | undefined} startLine={props.startLine as number | undefined} uiLanguage={language} />;
+    case 'DiffView': return <DiffViewComponent before={String(props.before ?? '')} after={String(props.after ?? '')} title={props.title as string | undefined} initialMode={props.mode as 'unified' | 'split' | undefined} language={language} />;
+    case 'FileLink': return <FileLinkComponent path={String(props.path ?? '')} label={props.label as string | undefined} line={typeof props.line === 'number' ? props.line : undefined} />;
     case 'Markdown': return <GenUIMarkdown text={String(props.text ?? '')} language={language} media={media} />;
     case 'Link': return <ExternalLink url={props.url} label={String(props.label ?? '')} />;
     case 'List': return <ul>{stringArray(props.items).map((item, index) => <li key={index}><FormulaText text={item} /></li>)}</ul>;
     case 'Button': return <ActionButton props={props} config={config} />;
     case 'Form': return <FormNameContext.Provider value={String(props.name || statementId || 'form')}><div className="genui-col">{children()}</div></FormNameContext.Provider>;
-    case 'Table': {
-      const columns = stringArray(props.columns);
-      const rows = Array.isArray(props.rows) ? props.rows : [];
-      return <div className="genui-table-scroll"><table>{!!props.caption && <caption>{String(props.caption)}</caption>}<thead><tr>{columns.map((item, index) => <th key={index}>{item}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{(Array.isArray(row) ? row : [row]).map((cell, column) => <td key={column}>{String(cell ?? '')}</td>)}</tr>)}</tbody></table></div>;
-    }
-    case 'LineChart': case 'BarChart': case 'PieChart': return <Chart language={language} type={name} labels={props.labels} values={props.values} title={props.title as string | undefined} />;
+    case 'Table': return <InteractiveTable columns={stringArray(props.columns)} rows={Array.isArray(props.rows) ? props.rows : []} caption={props.caption as string | undefined} searchable={props.searchable as boolean | undefined} sortable={props.sortable as boolean | undefined} pageSize={props.pageSize as number | undefined} language={language} />;
+    case 'LineChart': case 'BarChart': case 'PieChart': return <Chart language={language} type={name} labels={props.labels} values={props.values} series={props.series} title={props.title as string | undefined} yLabel={props.yLabel as string | undefined} />;
+    case 'Diagram': return <Suspense fallback={<pre><code>{String(props.source ?? '')}</code></pre>}><DiagramView source={String(props.source ?? '')} title={props.title as string | undefined} language={language} /></Suspense>;
     case 'Math': return <Suspense fallback={<code>{String(props.expression ?? '')}</code>}><MathView expression={String(props.expression ?? '')} display={props.display as boolean | undefined} /></Suspense>;
     case 'Map': return <Suspense fallback={<p role="status">{language === 'zh' ? '正在载入地图…' : 'Loading map…'}</p>}><MapView longitude={Number(props.longitude)} latitude={Number(props.latitude)} zoom={props.zoom as number | undefined} label={props.label as string | undefined} /></Suspense>;
     case 'Image': { const src = genUIMediaUrl(props.url, 'image', media); return <GenUIImage key={src} src={src} alt={String(props.alt ?? '')} source={props.source} zh={language === 'zh'} />; }

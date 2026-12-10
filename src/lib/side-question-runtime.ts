@@ -52,7 +52,7 @@ export async function runSideTurn(view: SessionView, text: string, images: Image
     if ((preferences.sideQuestionTools ?? 'none') === 'none') config.features.hostCalls = false;
     const prompt = (message: string) => rpc(view.id, 'prompt', { message, images });
     const result = config.enabled && config.features.sideQuestions
-      ? await sendGenUIPrompt(view.path ?? view.id, text, config, prompt)
+      ? await sendGenUIPrompt(view.path ?? view.id, text, config, prompt, [], preferences.language)
       : await prompt(text);
     if (result?.agentInvoked === false) return { current, result: { status: 'completed' } };
     const completion = await finished;

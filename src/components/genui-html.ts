@@ -1,14 +1,32 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { native, request } from '../lib/bridge';
 import type { GenUIConfiguration } from '../lib/genui-config';
-import { genUIMathDelimiters, hasGenUIMath } from '../lib/genui';
+import { genUIMathDelimiters, hasGenUIMath, type GenUIKind } from '../lib/genui';
 import choiceControls from './choice-controls.css?inline';
 import enhancements from './genui-enhancements.css?inline';
 import { genUIMediaUrl, type GenUIMedia } from '../lib/genui-media';
+import type { Language } from '../lib/types';
 
-export const GENUI_THEME_NAMES = ['surface', 'text', 'muted', 'border', 'accent', 'on-accent', 'success', 'warning', 'danger'] as const;
+export const GENUI_THEME_NAMES = [
+  'surface', 'surface-subtle', 'text', 'muted', 'border', 'accent', 'accent-soft', 'on-accent', 'success', 'warning', 'danger', 'radius', 'font-mono',
+] as const;
+
 export const GENUI_INDEPENDENT_THEME: Record<string, string> = {
-  surface: '#fff', text: '#242424', muted: '#666', border: '#ddd', accent: '#245fae', 'on-accent': '#fff', success: '#28764c', warning: '#a3620d', danger: '#b12e35', scheme: 'light', motion: 'rich',
+  surface: '#fff',
+  'surface-subtle': '#f6f7f9',
+  text: '#242424',
+  muted: '#666',
+  border: '#ddd',
+  accent: '#245fae',
+  'accent-soft': 'rgba(36, 95, 174, 0.12)',
+  'on-accent': '#fff',
+  success: '#28764c',
+  warning: '#a3620d',
+  danger: '#b12e35',
+  radius: '8px',
+  'font-mono': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  scheme: 'light',
+  motion: 'rich',
 };
 
 export function genUITheme(element: Element): Record<string, string> {
@@ -27,15 +45,19 @@ export function initialGenUITheme(followTheme: boolean): Record<string, string> 
   const computed = getComputedStyle(document.documentElement);
   const pick = (...vars: string[]) => vars.map(name => computed.getPropertyValue(name).trim()).find(Boolean) ?? '';
   return {
-    surface: pick('--genui-surface', '--surface-raised'),
+    surface: pick('--genui-surface', '--surface-raised', '--surface'),
+    'surface-subtle': pick('--genui-surface-subtle', '--surface', '--surface-raised'),
     text: pick('--genui-text', '--text'),
     muted: pick('--genui-muted', '--muted'),
     border: pick('--genui-border', '--line'),
     accent: pick('--genui-accent', '--accent'),
+    'accent-soft': pick('--genui-accent-soft', '--accent-soft') || 'color-mix(in srgb, var(--genui-accent) 14%, transparent)',
     'on-accent': pick('--genui-on-accent', '--on-accent'),
     success: pick('--genui-success', '--success'),
     warning: pick('--genui-warning', '--warning', '--accent'),
     danger: pick('--genui-danger', '--danger'),
+    radius: pick('--genui-radius', '--radius-control') || '8px',
+    'font-mono': pick('--genui-font-mono', '--font-mono') || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
     scheme: computed.colorScheme,
     motion: document.documentElement.dataset.motion ?? 'rich',
     'motion-fast': computed.getPropertyValue('--motion-fast').trim(),
@@ -58,6 +80,69 @@ export function ensureGenUIKatexAsset(): Promise<GenUIKatexAsset> {
     katexAssetPromise = undefined;
     throw error;
   });
+}
+
+export function summarizeGenUIStream(source: string, kind: GenUIKind, vector: boolean, language: Language) {
+  const zh = language === 'zh';
+  const lines = source ? source.split('\n').length : 0;
+  if (vector) {
+    const shapes = (source.match(/<(?:path|rect|circle|ellipse|line|polygon|polyline|text)\b/gi) ?? []).length;
+    return zh
+      ? `正在生成 SVG 矢量图 · 已接收 ${lines} 行${shapes ? `，${shapes} 个图元` : ''}`
+      : `Generating SVG drawing · ${lines} lines${shapes ? `, ${shapes} elements` : ''}`;
+  }
+  if (kind === 'html') {
+    const parts: string[] = [];
+    if (/<style\b/i.test(source)) parts.push(zh ? '样式' : 'styles');
+    if (/<(?:div|section|main|table|form|canvas|svg)\b/i.test(source)) parts.push(zh ? '结构' : 'layout');
+    if (/<script\b/i.test(source)) parts.push(zh ? '交互脚本' : 'script');
+    return zh
+      ? `正在生成 HTML 界面 · 已接收 ${lines} 行${parts.length ? `（${parts.join(' / ')}）` : ''}`
+      : `Generating HTML interface · ${lines} lines${parts.length ? ` (${parts.join(' / ')})` : ''}`;
+  }
+  const components = [...new Set([...source.matchAll(/\b([A-Z][A-Za-z0-9]+)\s*\(/g)].map(m => m[1]))].slice(0, 5);
+  return zh
+    ? `正在生成交互界面 · 已接收 ${lines} 行${components.length ? `（${components.join('、')}）` : ''}`
+    : `Generating interface · ${lines} lines${components.length ? ` (${components.join(', ')})` : ''}`;
+}
+
+export function buildStandaloneGenUIExport(
+  source: string,
+  kind: GenUIKind,
+  vector: boolean,
+  theme: Record<string, string>,
+  renderedMarkup?: string,
+) {
+  if (vector) {
+    const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+    const svg = doc.documentElement;
+    if (svg.localName === 'svg' && !svg.querySelector('parsererror')) {
+      if (!svg.hasAttribute('xmlns')) svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      return { extension: 'svg' as const, content: svg.outerHTML };
+    }
+    return { extension: 'svg' as const, content: source };
+  }
+  const themeVars = Object.entries(theme)
+    .filter(([, value]) => value)
+    .map(([name, value]) => `--genui-${name}:${value};`)
+    .join('');
+  const baseCss = `:root{${themeVars}color-scheme:var(--genui-scheme,light)}*{box-sizing:border-box}html,body{margin:0;font:13px/1.6 system-ui;background:var(--genui-surface,#fff);color:var(--genui-text,#242424)}body{padding:20px;max-width:980px;margin-inline:auto}code,pre{font-family:var(--genui-font-mono,monospace)}`;
+  if (kind === 'html') {
+    const doc = new DOMParser().parseFromString(source, 'text/html');
+    doc.querySelectorAll('meta[http-equiv],base,iframe,object,embed').forEach(node => node.remove());
+    const style = doc.createElement('style');
+    style.textContent = baseCss;
+    doc.head.prepend(style);
+    const meta = doc.createElement('meta');
+    meta.setAttribute('charset', 'utf-8');
+    doc.head.prepend(meta);
+    return { extension: 'html' as const, content: '<!DOCTYPE html>' + doc.documentElement.outerHTML };
+  }
+  const body = renderedMarkup || `<pre><code>${source.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</code></pre>`;
+  return {
+    extension: 'html' as const,
+    content: `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Generated UI Export</title><style>${baseCss}</style></head><body>${body}</body></html>`,
+  };
 }
 
 export function genUIHtmlDocument(
@@ -102,7 +187,7 @@ export function genUIHtmlDocument(
   }
   const styles = doc.createElement('style');
   // 基础重置一律放在模型 <style> 之前并用 :where 降权，避免覆盖模型自定义样式。
-  styles.textContent = `:root{${Object.entries(theme).map(([name, value]) => `--genui-${name}:${value};`).join('')}color-scheme:var(--genui-scheme,light);--surface:var(--genui-surface);--surface-raised:var(--genui-surface);--text:var(--genui-text);--line:var(--genui-border);--accent:var(--genui-accent);--on-accent:var(--genui-on-accent);--accent-soft:color-mix(in srgb,var(--genui-accent) 16%,transparent);--focus-ring:0 0 0 2px var(--genui-accent);--motion-fast:var(--genui-motion-fast,140ms);--ease-enter:var(--genui-ease-enter,cubic-bezier(.16,1,.3,1))}:where(*){box-sizing:border-box}:where(html,body){margin:0;height:auto;min-height:1px;font:13px/1.6 system-ui;background:${config.features.showFrame ? 'var(--genui-surface)' : 'transparent'};color:var(--genui-text)}:where(body){padding:${config.features.showFrame ? '16px' : '0'};overflow-wrap:anywhere}:where(input,textarea,select,button){font:inherit;color:inherit;background:var(--genui-surface);border:1px solid var(--genui-border);border-radius:6px;padding:8px}:where(a){color:var(--genui-accent)}:where(img){cursor:zoom-in}:where(img,video,svg){max-width:100%}:where(pre){overflow:auto}:where(button){cursor:pointer;padding:8px 12px}${choiceControls}`;
+  styles.textContent = `:root{${Object.entries(theme).map(([name, value]) => `--genui-${name}:${value};`).join('')}color-scheme:var(--genui-scheme,light);--surface:var(--genui-surface);--surface-raised:var(--genui-surface);--text:var(--genui-text);--line:var(--genui-border);--accent:var(--genui-accent);--on-accent:var(--genui-on-accent);--accent-soft:var(--genui-accent-soft,color-mix(in srgb,var(--genui-accent) 16%,transparent));--focus-ring:0 0 0 2px var(--genui-accent);--motion-fast:var(--genui-motion-fast,140ms);--ease-enter:var(--genui-ease-enter,cubic-bezier(.16,1,.3,1))}:where(*){box-sizing:border-box}:where(html,body){margin:0;height:auto;min-height:1px;font:13px/1.6 system-ui;background:${config.features.showFrame ? 'var(--genui-surface)' : 'transparent'};color:var(--genui-text)}:where(body){padding:${config.features.showFrame ? '16px' : '0'};overflow-wrap:anywhere}:where(code,pre){font-family:var(--genui-font-mono,monospace)}:where(input,textarea,select,button){font:inherit;color:inherit;background:var(--genui-surface);border:1px solid var(--genui-border);border-radius:var(--genui-radius,6px);padding:8px}:where(a){color:var(--genui-accent)}:where(img){cursor:zoom-in}:where(img,video,svg){max-width:100%}:where(pre){overflow:auto}:where(button){cursor:pointer;padding:8px 12px}${choiceControls}`;
   doc.head.insertBefore(styles, referrer.nextSibling);
   doc.documentElement.dataset.motion = theme.motion ?? 'rich';
   if (config.features.visualEnhancements) {
@@ -141,9 +226,11 @@ export function genUIHtmlDocument(
   const bridge = doc.createElement('script');
   bridge.setAttribute('nonce', nonce);
   bridge.textContent = `(() => {
-    const channel=${JSON.stringify(channel)}, pending=new Map(), mediaMap=${JSON.stringify(mediaMap).replaceAll('<', '\\u003c')}, touched=new Set();
+    const channel=${JSON.stringify(channel)}, pending=new Map(), mediaMap=${JSON.stringify(mediaMap).replaceAll('<', '\\u003c')}, touched=new Set(), consoleErrors=[];
     let state=${JSON.stringify(config.features.state ? state : {}).replaceAll('<', '\\u003c')}, sequence=0, lastHeight=0;
     const emit=(type,fields={})=>parent.postMessage({channel,type,...fields},'*');
+    const origError=console.error;
+    console.error=(...args)=>{try{const text=args.map(v=>typeof v==='string'?v:v instanceof Error?v.message:JSON.stringify(v)).join(' ').slice(0,220);if(text&&consoleErrors.length<8&&!consoleErrors.includes(text))consoleErrors.push(text);}catch{}return origError.apply(console,args);};
     window.ompUI={
       getState:()=>structuredClone(state),
       setState:(value)=>{if(!${config.features.state})return;if(value&&typeof value==='object'&&!Array.isArray(value)){state={...state,...value};emit('state',{state});}},
@@ -214,7 +301,22 @@ export function genUIHtmlDocument(
       return Math.max(1,content||Math.ceil(body.offsetHeight||120));
     };
     const resize=()=>{const next=measure();if(Math.abs(next-lastHeight)>=1){lastHeight=next;emit('height',{height:next});}};
-    function verify(){const issues=[];if(!document.body.textContent.trim()&&!document.querySelector('img,svg,canvas,input,button,video'))issues.push('界面为空');if(document.body.scrollWidth>innerWidth+2)issues.push('内容横向溢出');document.querySelectorAll('input,select,textarea').forEach(field=>{if(!field.checkValidity())issues.push((field.name||field.type)+' 的输入无效');});emit('verified',{issues});}
+    function verify(){
+      const issues=[];
+      if(!document.body.textContent.trim()&&!document.querySelector('img,svg,canvas,input,button,video'))issues.push('界面为空');
+      if(document.body.scrollWidth>innerWidth+2)issues.push('内容横向溢出');
+      document.querySelectorAll('input,select,textarea').forEach(field=>{if(!field.checkValidity())issues.push((field.name||field.type)+' 的输入无效');});
+      let brokenImg=0;document.querySelectorAll('img').forEach(img=>{if(img.complete&&img.naturalWidth===0)brokenImg++;});
+      if(brokenImg)issues.push('存在 '+brokenImg+' 张图片加载失败');
+      let brokenVideo=0;document.querySelectorAll('video').forEach(v=>{if(v.error)brokenVideo++;});
+      if(brokenVideo)issues.push('存在 '+brokenVideo+' 个视频加载失败');
+      let zeroSvg=0;document.querySelectorAll('svg').forEach(s=>{const r=s.getBoundingClientRect();if((r.width===0||r.height===0)&&!s.closest('[hidden]'))zeroSvg++;});
+      if(zeroSvg)issues.push('存在 '+zeroSvg+' 个尺寸为空的 SVG');
+      let clipped=0;document.querySelectorAll('button,a,[role="tab"]').forEach(el=>{if(el.clientWidth>0&&el.scrollWidth>el.clientWidth+4&&getComputedStyle(el).overflowX==='hidden')clipped++;});
+      if(clipped)issues.push('存在 '+clipped+' 个交互控件文字被截断');
+      for(const err of consoleErrors)issues.push('控制台错误：'+err);
+      emit('verified',{issues});
+    }
     addEventListener('DOMContentLoaded',()=>{
       document.querySelectorAll('img').forEach(image=>{image.tabIndex=0;image.setAttribute('role','button');});
       fields();queueMicrotask(fields);setTimeout(fields,0);

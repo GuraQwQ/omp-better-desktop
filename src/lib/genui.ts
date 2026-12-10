@@ -65,15 +65,51 @@ export function genUIRevision(source: string): string {
   return `${source.length}-${hash.toString(16)}`;
 }
 
-export function resolveGenUIRepair(original: GenUIBlock, latest?: GenUIBlock): GenUIBlock | undefined {
+export function resolveGenUIVersions(original: GenUIBlock, latest?: GenUIBlock): GenUIBlock[] {
   const chain: GenUIBlock[] = [];
   for (let block = latest; block; block = block.previous) chain.push(block);
+  const versions: GenUIBlock[] = [original];
   let current = original;
   for (const block of chain.reverse()) {
     const base = /(?:\/\/|<!--)\s*omp-genui-base:\s*([^\s<>]+)/.exec(block.source)?.[1];
-    if (base === genUIRevision(current.source)) current = block;
+    if (base === genUIRevision(current.source)) {
+      current = block;
+      versions.push(block);
+    }
   }
-  return current === original ? undefined : current;
+  return versions;
+}
+
+export function resolveGenUIRepair(original: GenUIBlock, latest?: GenUIBlock): GenUIBlock | undefined {
+  const versions = resolveGenUIVersions(original, latest);
+  return versions.length > 1 ? versions.at(-1) : undefined;
+}
+
+const iterateStart = '[omp-desktop-genui-iterate]\n';
+const iterateEnd = '\n[/omp-desktop-genui-iterate]\n\n';
+export function genUIIteratePrompt(
+  targetId: string,
+  baseRevision: string,
+  kind: GenUIKind,
+  vector: boolean,
+  instruction: string,
+  state: Record<string, unknown>,
+  language: 'zh' | 'en' = 'zh',
+) {
+  const fence = vector ? 'genui-svg' : kind === 'html' ? 'genui-html' : 'openui';
+  const comment = kind === 'html'
+    ? `<!-- omp-genui-target: ${targetId} -->\n<!-- omp-genui-base: ${baseRevision} -->`
+    : `// omp-genui-target: ${targetId}\n// omp-genui-base: ${baseRevision}`;
+  const stateLine = Object.keys(state).length ? `\nstate: ${JSON.stringify(state)}` : '';
+  const header = language === 'en'
+    ? `Update interface ${targetId} in place (fence: ${fence}). Keep existing fields and user inputs unless asked to change them. Put these marker lines at the top of the fenced block:\n${comment}${stateLine}`
+    : `请就地迭代更新生成式界面 ${targetId}（围栏类型 ${fence}），保留无关功能和用户当前输入。请在新围栏首行放置以下标记：\n${comment}${stateLine}`;
+  return `${iterateStart}${header}${iterateEnd}${instruction.trim()}`;
+}
+
+export function stripGenUIIterateHeader(text: string): string {
+  const index = text.startsWith(iterateStart) ? text.indexOf(iterateEnd) : -1;
+  return index < 0 ? text : text.slice(index + iterateEnd.length);
 }
 
 export function safeGenUIUrl(value: unknown, allowImageData = false, allowGenUI = false): string | undefined {

@@ -31,7 +31,7 @@ import DebugMessage from './DebugMessage';
 import { readQuestionResponse } from '../lib/question-response';
 
 const RichMessage = lazy(() => import('./RichMessage'));
-type GenUIContext = { configuration: GenUIConfiguration; sessionId?: string; sessionKey?: string; cwd: string; language: 'zh' | 'en'; onSend: (text: string) => Promise<void>; reviewMessageIds?: string[]; getReviewSession?: () => Promise<string>; media?: GenUIMedia[] };
+type GenUIContext = { configuration: GenUIConfiguration; sessionId?: string; sessionKey?: string; cwd: string; language: 'zh' | 'en'; onSend: (text: string) => Promise<void>; onOpenFile?: (path: string, line?: number) => void; onPin?: (item: import('./GenerativeUI').PinnedGenUI) => void; onOpenArtifacts?: () => void; reviewMessageIds?: string[]; getReviewSession?: () => Promise<string>; media?: GenUIMedia[] };
 
 type Activity = { kind: 'compaction' | 'retry'; since: number; attempt?: number; maxAttempts?: number };
 type Row = TranscriptItem | { kind: 'working'; id: string } | { kind: 'plan'; id: string };

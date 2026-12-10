@@ -1,7 +1,8 @@
 import { buildGenUIInstructions, normalizeGenUIConfiguration } from './genui-config';
 import { questionResponseText, readQuestionResponse } from './question-response';
-import { displayGenUIAction } from './genui';
+import { displayGenUIAction, stripGenUIIterateHeader } from './genui';
 import { displayMediaPrompt, genUIMediaHint, type GenUIMedia } from './genui-media';
+import type { Language } from './types';
 const applied = new Map<string, string>();
 const appliedMedia = new Map<string, string>();
 const cacheLimit = 256;
@@ -12,10 +13,10 @@ function remember(map: Map<string, string>, id: string, value: string) {
   map.set(id, value);
   if (map.size > cacheLimit) map.delete(map.keys().next().value!);
 }
-export function genUIPrompt(id: string, message: string, configuration: unknown) {
+export function genUIPrompt(id: string, message: string, configuration: unknown, language: Language = 'zh') {
   const config = normalizeGenUIConfiguration(configuration);
   if (!config.enabled) return { message, key: '' };
-  const instructions = buildGenUIInstructions(config);
+  const instructions = buildGenUIInstructions(config, language);
   const key = instructions;
   return { message: instructions && applied.get(id) !== key ? `${start}${instructions}${end}${message}` : message, key };
 }
@@ -33,9 +34,9 @@ export function migrateGenUIPrompt(from?: string, to?: string) {
   applied.delete(from);
   appliedMedia.delete(from);
 }
-export async function sendGenUIPrompt<T>(id: string, message: string, configuration: unknown, send: (message: string) => Promise<T>, media: GenUIMedia[] = []): Promise<T> {
+export async function sendGenUIPrompt<T>(id: string, message: string, configuration: unknown, send: (message: string) => Promise<T>, media: GenUIMedia[] = [], language: Language = 'zh'): Promise<T> {
   if (message.trim().startsWith('/')) return send(message);
-  const prompt = genUIPrompt(id, message, configuration);
+  const prompt = genUIPrompt(id, message, configuration, language);
   const config = normalizeGenUIConfiguration(configuration);
   const mediaKey = prompt.key + '\n' + media.map(item => item.id).join(',');
   const hint = config.enabled && appliedMedia.get(id) !== mediaKey && genUIMediaHint(media, config);
@@ -48,7 +49,7 @@ export async function sendGenUIPrompt<T>(id: string, message: string, configurat
 export function displayUserPrompt(message: string) {
   message = displayMediaPrompt(message.replace(/^\[omp-desktop-genui-media\]\n[\s\S]*?\n\[\/omp-desktop-genui-media\]\n\n/, ''));
   const index = message.startsWith(start) ? message.indexOf(end) : -1;
-  const text = index < 0 ? message : message.slice(index + end.length);
+  const text = stripGenUIIterateHeader(index < 0 ? message : message.slice(index + end.length));
   const response = readQuestionResponse({ id: '', role: 'user', content: text });
   return response ? questionResponseText(response) : displayGenUIAction(text);
 }

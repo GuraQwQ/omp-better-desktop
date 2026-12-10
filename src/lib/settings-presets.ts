@@ -41,9 +41,24 @@ export function presetDesktopValues(preferences: Preferences): PresetDesktop {
   return { asyncQuestions: preferences.asyncQuestions !== false, showTurnNumber: preferences.showTurnNumber !== false, notifyOnDone: preferences.notifyOnDone !== false, reviews: preferences.features?.reviews === true, genui: config.enabled, usage: config.usage };
 }
 
+const BUILTIN_PRESET_GENUI_COMPONENTS: Record<string, string[]> = {
+  learning: ['Col', 'Row', 'Grid', 'Card', 'Tabs', 'Accordion', 'Divider', 'Title', 'Text', 'Caption', 'Badge', 'Stat', 'Markdown', 'Code', 'Link', 'List', 'Input', 'Select', 'Checkbox', 'Slider', 'Button', 'Form', 'Table', 'LineChart', 'BarChart', 'PieChart', 'Diagram', 'Math', 'Svg'],
+  office: ['Col', 'Row', 'Grid', 'Card', 'Tabs', 'Accordion', 'Divider', 'Title', 'Text', 'Caption', 'Badge', 'Stat', 'Markdown', 'Link', 'List', 'Input', 'TextArea', 'NumberInput', 'Select', 'Checkbox', 'SwitchGroup', 'DatePicker', 'Button', 'Form', 'Table', 'LineChart', 'BarChart', 'PieChart'],
+  code: ['Col', 'Row', 'Grid', 'Card', 'Tabs', 'Accordion', 'Divider', 'Title', 'Text', 'Caption', 'Badge', 'Stat', 'Markdown', 'Code', 'CodeSnippet', 'DiffView', 'FileLink', 'Link', 'List', 'Input', 'Select', 'Checkbox', 'SwitchGroup', 'Button', 'Form', 'Table', 'Diagram'],
+  'code-full': ['Col', 'Row', 'Grid', 'Card', 'Tabs', 'Accordion', 'Divider', 'Title', 'Text', 'Caption', 'Badge', 'Stat', 'Markdown', 'Code', 'CodeSnippet', 'DiffView', 'FileLink', 'Link', 'List', 'Input', 'Select', 'Checkbox', 'Slider', 'SwitchGroup', 'Button', 'Form', 'Table', 'LineChart', 'BarChart', 'Diagram', 'Svg'],
+};
+
 export function presetPreferencePatch(preset: SettingsPreset, preferences: Preferences): Partial<Preferences> {
   const values = preset.desktop;
-  return { asyncQuestions: values.asyncQuestions, showTurnNumber: values.showTurnNumber, notifyOnDone: values.notifyOnDone, features: { ...preferences.features, reviews: values.reviews }, generativeUI: { ...normalizeGenUIConfiguration(preferences.generativeUI), enabled: values.genui, usage: values.usage } };
+  const current = normalizeGenUIConfiguration(preferences.generativeUI);
+  const presetComponents = BUILTIN_PRESET_GENUI_COMPONENTS[preset.id];
+  return {
+    asyncQuestions: values.asyncQuestions,
+    showTurnNumber: values.showTurnNumber,
+    notifyOnDone: values.notifyOnDone,
+    features: { ...preferences.features, reviews: values.reviews },
+    generativeUI: { ...current, enabled: values.genui, usage: values.usage, ...(presetComponents ? { components: presetComponents } : {}) },
+  };
 }
 
 export function presetGlobalValues(snapshot: PresetSettings): Record<string, Value> {
