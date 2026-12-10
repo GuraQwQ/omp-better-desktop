@@ -1,0 +1,74 @@
+diff --git a/packages/coding-agent/src/modes/rpc/rpc-mode.ts b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+index 54c3007..09a1c8e 100644
+--- a/packages/coding-agent/src/modes/rpc/rpc-mode.ts
++++ b/packages/coding-agent/src/modes/rpc/rpc-mode.ts
+@@ -279,6 +279,7 @@ export type RpcSkillCommandResult = { agentInvoked: true };
+ 
+ export interface RpcSkillInvocation extends SkillPromptInput {
+ 	skill: Skill;
++	additionalSkills?: Skill[];
+ 	queueChipText: string;
+ }
+ 
+@@ -293,7 +294,17 @@ export function resolveRpcSkillInvocation(session: RpcSkillCommandSession, text:
+ 	if (!parsed) return null;
+ 	const skill = session.skills.find(candidate => candidate.name === parsed.name);
+ 	if (!skill) return null;
+-	return { skill, args: parsed.args, prompt: parsed.prompt, queueChipText: text };
++	const additionalSkills: Skill[] = [];
++	let args = parsed.args;
++	if (text.trimStart().startsWith("/skill:")) {
++		for (let match = /^\/skill:([^\s/]+)(?:\s+|$)/.exec(args); match; match = /^\/skill:([^\s/]+)(?:\s+|$)/.exec(args)) {
++			const next = session.skills.find(candidate => candidate.name === match![1]);
++			if (!next) break;
++			if (next !== skill && !additionalSkills.includes(next)) additionalSkills.push(next);
++			args = args.slice(match[0].length);
++		}
++	}
++	return { skill, args, prompt: parsed.prompt, queueChipText: text, additionalSkills };
+ }
+ 
+ /**
+@@ -311,7 +322,7 @@ export async function runRpcSkillCommand(
+ 	onPromptAdmitted?: () => void,
+ 	images?: ImageContent[],
+ ): Promise<boolean> {
+-	const built = prebuilt ?? (await session.buildUserSkillPrompt(invocation.skill, invocation));
++	const built = prebuilt ?? (await buildRpcSkills(session, invocation));
+ 	return session.promptCustomMessage(
+ 		{
+ 			customType: SKILL_PROMPT_MESSAGE_TYPE,
+@@ -324,6 +335,21 @@ export async function runRpcSkillCommand(
+ 	);
+ }
+ 
++async function loadRpcSkills(session: RpcSkillCommandSession, invocation: RpcSkillInvocation) {
++	return Promise.all([invocation.skill, ...(invocation.additionalSkills ?? [])].map(skill => loadSkillPrompt(skill, session)));
++}
++
++function renderRpcSkills(session: RpcSkillCommandSession, invocation: RpcSkillInvocation, loaded: Awaited<ReturnType<typeof loadRpcSkills>>) {
++	const rendered = loaded.map(({ skill, body }, index) =>
++		session.renderUserSkillPrompt(skill, { ...invocation, args: index === loaded.length - 1 ? invocation.args : "" }, body),
++	);
++	return { ...rendered[0], message: rendered.map(item => item.message).join("\n\n") };
++}
++
++async function buildRpcSkills(session: RpcSkillCommandSession, invocation: RpcSkillInvocation) {
++	return renderRpcSkills(session, invocation, await loadRpcSkills(session, invocation));
++}
++
+ /**
+  * Skill branch of the `prompt` command: resolves the invocation cheaply, then
+  * registers the slow dispatch with watchAndReportPromptResult and awaits
+@@ -353,9 +379,9 @@ export async function dispatchRpcSkillPrompt(input: {
+ 	// still fails immediately (a stale one is read from its rediscovered
+ 	// replacement first). Rendering (and authorizing model tags) happens
+ 	// only after the in-flight submission survives the currentness check.
+-	const loaded = await loadSkillPrompt(invocation.skill, input.session);
++	const loaded = await loadRpcSkills(input.session, invocation);
+ 	if (input.isCurrent && !input.isCurrent()) return "cancelled";
+-	const built = input.session.renderUserSkillPrompt(loaded.skill, invocation, loaded.body);
++	const built = renderRpcSkills(input.session, invocation, loaded);
+ 	// A failure before admission still resolves this wait (without rejecting this
+ 	// call) — reportPromptResult already routed it to onError and a failed prompt_result.
+ 	await watchAndReportPromptResult({

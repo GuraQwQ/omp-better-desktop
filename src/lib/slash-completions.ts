@@ -1,6 +1,6 @@
 import { describeCommand } from './command-descriptions';
 import type { CatalogEntry, Language } from './types';
-import { menuCommand, menuEntryId, menuIncludes, menuPriority, type MenuOverride, type MenuSurface } from './input-menu';
+import { menuCommand, menuEntryId, menuIncludes, menuPriority, menuSource, resolveMenuToken, type InputMenus, type MenuOverride, type MenuSurface } from './input-menu';
 import { isBuiltinSlashCommand } from './command-routes';
 
 export interface SlashCompletion { entry: CatalogEntry; id: string; token: string; label: string; aliases: string[]; icon?: string; svg?: string; description: string; group: 'commands' | 'skills' | 'extensions' }
@@ -9,10 +9,29 @@ const commandPriority = ['model', 'new', 'resume', 'plan', 'compact', 'context',
 const groupPriority = { commands: 0, skills: 1, extensions: 2 };
 
 export function slashCommandAt(text: string, caret: number) {
-  const match = /^[ \t]*\/([^\s/]*)$/.exec(text.slice(0, caret));
+  const prefix = text.slice(0, caret);
+  const match = /(?:^|[ \t])\/([^\s/]*)$/.exec(prefix.slice(prefix.lastIndexOf('\n') + 1));
   if (!match) return null;
   const suffix = /^[^\s/]*/.exec(text.slice(caret))?.[0] ?? '';
   return { start: caret - match[1].length - 1, end: caret + suffix.length, query: match[1] };
+}
+
+export const isComposableCommand = (entry: CatalogEntry) => entry.name !== 'swarm' && ['skill', 'extension'].includes(menuSource(entry));
+
+export function composeSlashPrompt(text: string, entries: CatalogEntry[], menus?: InputMenus) {
+  const commands: CatalogEntry[] = [];
+  let firstCommand = -1;
+  const body = text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:^ {0,3}\1[^\n]*|(?![\s\S]))|$)|`+[^\x60\n]*`+|(^|[ \t]+)\/([^\s/]+)(?=\s|$)/gm, (token, _fence, _space, name, offset) => {
+    if (!name) return token;
+    const entry = resolveMenuToken(name, entries, menus);
+    if (!entry || !isComposableCommand(entry)) return token;
+    if (!commands.length) firstCommand = offset;
+    if (!commands.some(command => command.name === entry.name)) commands.push(entry);
+    return '';
+  });
+  if (!commands.length || /^\s*\/(?!skill:)[^\s/]+/.test(body)) return { body: text, skills: [], extensions: [] };
+  if (commands.length === 1 && firstCommand === 0 && menuSource(commands[0]) === 'extension') return { body: text, skills: [], extensions: [] };
+  return { body: body.trim(), skills: commands.filter(entry => menuSource(entry) === 'skill').map(entry => `/${entry.name}`), extensions: commands.filter(entry => menuSource(entry) === 'extension').map(entry => `/${entry.name}`) };
 }
 
 export function matchingSlashCommands(entries: CatalogEntry[], query: string, language: Language, overrides: Record<string, MenuOverride> = {}, surface: MenuSurface = 'slash'): SlashCompletion[] {

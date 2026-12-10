@@ -5,15 +5,15 @@ import type { MenuOverride } from '../lib/input-menu';
 import { request } from '../lib/bridge';
 import { fileMentionAt, insertFileMention, matchingFiles } from '../lib/file-mentions';
 import type { Copy } from '../lib/i18n';
-import { completionKey, composingInput, insertSlashCommand, matchingSlashCommands, slashCommandAt, type SlashCompletion } from '../lib/slash-completions';
+import { completionKey, composingInput, insertSlashCommand, isComposableCommand, matchingSlashCommands, slashCommandAt, type SlashCompletion } from '../lib/slash-completions';
 import type { CatalogEntry, Language } from '../lib/types';
 import './composer-input.css';
 import MotionPresence from './MotionPresence';
 import FileName from './FileName';
 
-export default function ComposerInput({ value, onChange, onSend, onRecall, disabled, cwd, t, textareaRef, commands = [], language, onCommandsOpen, overrides, openResource }: {
+export default function ComposerInput({ value, onChange, onSend, onRecall, disabled, cwd, t, textareaRef, commands = [], language, onCommandsOpen, overrides, openResource, standalone }: {
   value: string; onChange: (text: string) => void; onSend: () => void; onRecall?: () => void; disabled: boolean; cwd: string; t: Copy; textareaRef: RefObject<HTMLTextAreaElement | null>;
-  commands?: CatalogEntry[]; overrides?: Record<string, MenuOverride>; language?: Language; onCommandsOpen?: () => void; openResource?: (entry: CatalogEntry) => void;
+  commands?: CatalogEntry[]; overrides?: Record<string, MenuOverride>; language?: Language; onCommandsOpen?: () => void; openResource?: (entry: CatalogEntry) => void; standalone?: (command: string) => void;
 }) {
   const [caret, setCaret] = useState(0);
   const newlineCaret = useRef<number | null>(null);
@@ -63,6 +63,12 @@ export default function ComposerInput({ value, onChange, onSend, onRecall, disab
       onChange(value.slice(0, slash.start) + value.slice(slash.end));
       setDismissed(true);
       openResource(item.entry);
+      return;
+    }
+    if (standalone && !isComposableCommand(item.entry) && value.slice(0, slash.start).trim()) {
+      onChange(value.slice(0, slash.start) + value.slice(slash.end));
+      setDismissed(true);
+      standalone(`/${item.token}`);
       return;
     }
     const next = insertSlashCommand(value, slash, item.token);
